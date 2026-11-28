@@ -633,6 +633,9 @@ class Engine:
         """Whether unit can stop in h without breaking the stacking
         limit."""
         side = side or unit.side
+        hook = getattr(self.d, 'ROOM', None)
+        if hook and unit is not None and not hook(self, h, unit):
+            return False            # a game's own rule (no mixed stacks)
         n = sum(u.stack for u in self.at(h, side) if u is not unit)
         return n + (unit.stack if unit else 1) <= self.stack_at(h)
 
@@ -815,6 +818,13 @@ class Engine:
     # ----------------------------------------------------------- supply
 
     def supply_sources(self, side):
+        """([hexes], range) side traces supply to: SUPPLY's, or what
+        SUPPLY_SOURCES(engine, side) says (sources that move, such as
+        the commanders whose orders a unit must be in reach of)."""
+        fn = getattr(self.d, 'SUPPLY_SOURCES', None)
+        if fn:
+            hexes, rng = fn(self, side)
+            return [h for h in hexes if h in self.board.hexes], rng
         cfg = getattr(self.d, 'SUPPLY', {}).get(side, {})
         return [h for h in self.board.hex_list(cfg.get('from', []))
                 if h in self.board.hexes], cfg.get('range', 8)
@@ -824,6 +834,10 @@ class Engine:
         def build():
             sources, rng = self.supply_sources(side)
             if not sources:
+                # no sources at all: a game without supply, unless its
+                # sources move and are all gone
+                if getattr(self.d, 'SUPPLY_SOURCES', None):
+                    return set()
                 return set(self.board.hexes)
             ez = self.enemy_zoc(side)
             eh = self.enemy_hexes(side)
@@ -871,7 +885,9 @@ class Engine:
         airdrop = self.weather().get('airdrop') == side or \
             side in self.weather().get('airdrop', ())
         for u in self.alive(side):
-            u.oos = u.hex not in sup and not airdrop
+            # a type with 'supply': False never runs short
+            u.oos = u.hex not in sup and not airdrop and \
+                u.type.get('supply', True)
             u.mp = u.max_mp / 2 if u.oos else u.max_mp
             u.moved = u.attacked = u.fired = False
             u.started = None
@@ -889,9 +905,10 @@ class Engine:
         oos = [u for u in self.alive(side) if u.oos]
         self.say('Turn %d: %s.' % (self.turn, self.side_name(side)))
         if oos:
-            self.say('%d %s unit%s out of supply.' % (
+            self.say('%d %s unit%s out of %s.' % (
                 len(oos), self.side_name(side, 'adj'),
-                's are' if len(oos) != 1 else ' is'))
+                's are' if len(oos) != 1 else ' is',
+                getattr(self.d, 'SUPPLY_WORD', 'supply')))
         self.events.append(('turn', side))
 
     def arrivals(self, side):
@@ -1097,6 +1114,13 @@ class Engine:
             att += a
         for u in support:
             att += u.attack / 2 if u.oos else u.attack
+        # a game's own additions to the attack (one kind of unit good
+        # against another, a charge): ATTACK_STRENGTH(engine, target,
+        # attackers, support, att, notes) gives the new strength, and may
+        # add words to notes for the odds panel
+        hook = getattr(self.d, 'ATTACK_STRENGTH', None)
+        if hook and defenders:
+            att = hook(self, target, attackers, support, att, notes)
         att = int(att)
         dfn = sum(u.defense for u in defenders)
         # the defender's guns meet an assault (not a bombardment)

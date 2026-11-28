@@ -1,0 +1,975 @@
+#!/usr/bin/env python3
+"""Mandible: the harvest war of the Ochre and Cinder hives on Kessa.  A
+sample game for the Grognard engine, and an original one, after the
+old microgames of insect warfare.
+
+Two hive-cities of thinking insects send their harvest columns into the
+valley between them in the last days of the long summer.  Workers
+gather the grain and drag it home; the warrior castes, each good
+against one other and weak against another, fight over the fields; and
+whatever dies is food too, for whichever hive carries it off.  The hive
+with the fuller larder when the frost comes wins.  Play either hive
+against the computer, or against a friend at the same screen.
+
+Run it with ./mandible (Python 3 with Tk, nothing else).  The game is
+saved to ~/.mandible.json.  ./mandible --selftest checks the map and
+plays a game between two computer players.
+"""
+
+import os
+import sys
+
+# Pydroid starts a script as a Tk app only if the script itself
+# imports tkinter; the engine importing it is not enough.
+try:
+    import tkinter                                     # noqa: F401
+except ImportError:
+    pass
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+import grognard                                        # noqa: E402
+from grognard import ai, counters                      # noqa: E402
+from grognard.gfx import rgb                           # noqa: E402
+from grognard.hexgrid import (distance, direction, hid, parse,  # noqa
+                              within)
+
+ID = 'mandible'
+TITLE = 'Mandible'
+SUBTITLE = 'The harvest war of the hives of Kessa'
+
+INTRO = [
+    "Kessa is a world of long years and short autumns, and the thinking "
+    "insects that built its hive-cities have one thought at the end of "
+    "every summer: food. Whatever the hive has stored when the frost "
+    "comes is all it will eat until the thaw.",
+
+    "Between the Ochre Mound and the Cinder Mound lies a valley of wild "
+    "grain, cut by the Sallow river. Every autumn both hives send their "
+    "harvest columns into it: workers to gather, a Voice or two to "
+    "carry the hive-mind's will, and the warrior castes to keep the "
+    "other hive's workers off the grain.",
+
+    "A hive does not mourn. A warrior is worth what it wins, and a "
+    "warrior that dies is food: its own hive's workers will carry it "
+    "home as gladly as the enemy's. Fill the larder, by the grain or "
+    "by the dead. The frost is fifteen days away.",
+]
+
+# ------------------------------------------------------------------ sides
+
+SIDES = [
+    dict(id='oc', name='Ochre Hive', adj='Ochre', colour='#c89a38',
+         ink='#241606', posture='attack', singular=True,
+         about='The northern hive, heavy in Crushers and Scythers. '
+               'Gather the grain and the dead and carry them north to '
+               'the Ochre Mound.'),
+    dict(id='ci', name='Cinder Hive', adj='Cinder', colour='#6e2a24',
+         ink='#f4dcc0', posture='attack', singular=True,
+         about='The southern hive, heavy in Lancers and Crushers. '
+               'Gather the grain and the dead and carry them south to '
+               'the Cinder Mound.'),
+]
+ORDER = ['oc', 'ci']
+
+TURNS = 15
+
+
+def TURN_NAME(t):
+    """A day a turn, to the first frost."""
+    left = TURNS - t
+    return ('Day %d' % t, 'frost tonight' if left == 0 else
+            '%d day%s to frost' % (left, '' if left == 1 else 's'))
+
+
+STACK = 3
+FOG = False             # every hive smells the whole valley
+DEFENSIVE_FIRE = 0
+OVERRUN = True          # (only at 5 to 1 or better: ENTER_COST)
+COMBAT_SOUND = 'swords'
+SUPPLY_WORD = 'command'
+STYLE = 'pictures'
+
+# Claw against chitin: bloody at every odds, and a stunned stack (D)
+# sits out its next turn.
+CRT = {
+    'columns': ['1:2', '1:1', '1.5:1', '2:1', '3:1', '4:1', '5:1', '6:1'],
+    'rows': [
+        ['A2', 'A1', 'A1', 'A1', 'D', 'EX', 'D1R', 'D1R'],
+        ['A1', 'A1', 'A1', 'D', 'EX', 'D1R', 'D1R', 'D2'],
+        ['A1', 'A1', 'D', 'EX', 'D1R', 'D1R', 'D2', 'D2R'],
+        ['A1', 'D', 'EX', 'D1R', 'D1R', 'D2', 'D2R', 'DE'],
+        ['D', 'EX', 'DR', 'D1R', 'D2', 'D2R', 'DE', 'DE'],
+        ['DR', 'D1R', 'D1R', 'D2', 'D2R', 'DE', 'DE', 'DE'],
+    ],
+}
+
+WORKERS = 6             # workers each hive keeps in the valley
+CARRY = 8               # food a worker can carry
+LADEN = 1.5             # what a laden worker pays to move, times
+COMMAND = 3             # how far a Voice's will carries
+CHARGE_MP = 2           # what a charge adds to a move
+OVERRUN_ODDS = 5        # the odds a unit needs to run over a hex
+GRAIN = {'g': 5, 'G': 10}   # food in a field at the start
+# what a body is worth as food
+FOOD = {'crusher': 4, 'lancer': 3, 'scyther': 3, 'ripper': 3,
+        'voice': 3, 'worker': 1}
+
+# ------------------------------------------------------------- the castes
+
+# Each warrior caste is good against one other, and that one against the
+# next: Crushers break Scythers, Scythers cut down Rippers, Rippers gut
+# Lancers, Lancers pierce Crushers.
+PREY = {'crusher': 'scyther', 'scyther': 'ripper', 'ripper': 'lancer',
+        'lancer': 'crusher'}
+WARRIORS = tuple(PREY)
+CHARGERS = ('crusher', 'lancer')
+
+
+def beats(a, b):
+    """Whether unit a's caste is good against unit b's."""
+    return PREY.get(a.kind) == b.kind
+
+
+# --------------------------------------------------------------- the map
+
+LEGEND = {'.': 'meadow', 'g': 'grain', 'G': 'grain', '~': 'river',
+          'f': 'sporewood', 's': 'scree', 'X': 'spire', 'M': 'mound',
+          'N': 'mound'}
+
+MOVE = dict
+TERRAIN = {
+    'meadow':    dict(name='Meadow', colour='#a4b46a', ink='#88984e',
+                      pattern='grass', edge='#6a7a3a', z=0, shift=0,
+                      open=True, los=True, move=MOVE(foot=1)),
+    'grain':     dict(name='Wild grain', colour='#c8b860', ink='#a8943c',
+                      pattern='fields', edge='#7a6a2a', z=1, shift=0,
+                      open=True, los=True, move=MOVE(foot=1)),
+    'river':     dict(name='Sallow river', colour='#5a8aa8',
+                      ink='#3a6a8a', pattern='marsh', edge='#2a4a6a', z=2,
+                      shift=0, open=False, los=True,
+                      move=MOVE(foot=2, wade=1)),
+    'sporewood': dict(name='Sporewood', colour='#6a5a7a', ink='#4a3a5a',
+                      pattern='trees', edge='#2a1e3a', z=5, shift=-1,
+                      open=False, los=False, move=MOVE(foot=2, scuttle=1)),
+    'scree':     dict(name='Scree slope', colour='#a8988a', ink='#786a5a',
+                      pattern='rough', edge='#5a4e42', z=4, shift=-1,
+                      open=False, los=True, move=MOVE(foot=2, scuttle=1)),
+    'stubble':   dict(name='Stubble', colour='#b4ac74', ink='#94884e',
+                      pattern='grass', edge='#6a6034', z=1, shift=0,
+                      open=True, los=True, move=MOVE(foot=1)),
+    'spire':     dict(name='Rock spire', colour='#6a625a', ink='#3a342e',
+                      pattern='hills', edge='#2a2420', z=9, shift=0,
+                      impassable=True, move={}),
+    'mound':     dict(name='Hive mound', colour='#8a6a4a', ink='#5a4028',
+                      pattern='town', edge='#3a2818', z=7, shift=-1,
+                      open=False, los=False, move=MOVE(foot=1)),
+}
+
+# The north half; the south is the same turned about.  Odd columns sit
+# half a hex lower, so turning the map about takes an odd column's row
+# r to 13 - r and an even one's to 14 - r: the river is a band, one hex
+# wide in even columns and two in odd, and the south edge is ragged.
+NORTH = [
+    'MMMMMMMMMMMMMMMMM',
+    '...f.....s...f...',
+    '.ff..g.......sf..',
+    '....s..g..f...g..',
+    '.g..ff.....X.....',
+    '...s...g.ss...g..',
+    'f~...~.~.~G~...~f',
+]
+MIDDLE = '~~~~~~~~G~~~~~~~~'      # the even columns of row 8
+COLS, ROWS = len(NORTH[0]), 15
+
+
+def mirror(h):
+    """The south's hex for one in the north (and the other way)."""
+    c, r = parse(h) if isinstance(h, str) else h
+    return (COLS - 1 - c, (ROWS - 1 if c % 2 == 0 else ROWS - 2) - r)
+
+
+def _map():
+    rows = [list(r) for r in NORTH] + \
+        [[' '] * COLS for _ in range(ROWS - len(NORTH))]
+    for c in range(0, COLS, 2):
+        rows[len(NORTH)][c] = MIDDLE[c]
+    for r in range(len(NORTH), ROWS):
+        for c in range(COLS):
+            if c % 2 == 0 and r == len(NORTH):
+                continue
+            mc, mr = mirror((c, r))
+            if 0 <= mr < len(NORTH):
+                ch = NORTH[mr][mc]
+                rows[r][c] = 'N' if ch == 'M' else ch
+    return [''.join(r) for r in rows]
+
+
+MAP = _map()
+
+MOUNDS = {
+    'oc': [(c, 0) for c in range(COLS)],
+    'ci': [mirror((c, 0)) for c in range(COLS)],
+}
+FACING_REAR = {'oc': (0, 1, 5), 'ci': (2, 3, 4)}   # N/NE/NW, SE/S/SW
+
+LABELS = {
+    '0901': 'Ochre Mound', hid(mirror('0901')): 'Cinder Mound',
+    '0908': 'Sallow ford', '1205': 'Needle', hid(mirror('1205')): 'Spur',
+    '0605': 'Ash brake', hid(mirror('0605')): 'Thorn brake',
+}
+
+
+# --------------------------------------------------------------- food
+
+def piles(e):
+    """{hex: [grain, flesh]} of the food lying in the valley."""
+    return e.flags.setdefault('food', {})
+
+
+def pile_at(e, h):
+    p = piles(e).get(hid(h))
+    return sum(p) if p else 0
+
+
+def add_food(e, h, grain=0, flesh=0):
+    if grain <= 0 and flesh <= 0:
+        return
+    p = piles(e).setdefault(hid(h), [0, 0])
+    p[0] += grain
+    p[1] += flesh
+
+
+def take_food(e, h, n):
+    """Up to n food from the pile at h, grain first."""
+    k = hid(h)
+    p = piles(e).get(k)
+    if not p:
+        return 0
+    g = min(p[0], n)
+    f = min(p[1], n - g)
+    p[0] -= g
+    p[1] -= f
+    if g and not p[0] and e.board.terrain_name(h) == 'grain':
+        e.alter(h, 'stubble')           # the field is cut
+    if not sum(p):
+        del piles(e)[k]
+    return g + f
+
+
+def load(u):
+    return u.spec.get('load', 0) if u.kind == 'worker' else 0
+
+
+def set_load(u, n):
+    u.spec['load'] = n
+    u.spec['formation'] = u.formation = (
+        'Carrying %d food' % n if n else 'Empty-handed')
+
+
+def carried(e, side):
+    return sum(load(u) for u in e.alive(side))
+
+
+def stored(e, side):
+    return e.bonus[side]
+
+
+def on_field(e):
+    return sum(sum(p) for p in piles(e).values())
+
+
+def unload(e, u, quiet=False):
+    n = load(u)
+    if not n:
+        return 0
+    e.bonus[u.side] += n
+    set_load(u, 0)
+    e.events.append(('popup', u.hex, '+%d' % n, (250, 220, 120)))
+    if not quiet:
+        e.say('%s brings %d food into the %s.' % (
+            u.long, n, 'Ochre Mound' if u.side == 'oc' else
+            'Cinder Mound'))
+    e.changed()
+    return n
+
+
+# ------------------------------------------------------------- the rules
+
+def side_flag(e, key, side):
+    return e.flags.setdefault(key, {}).setdefault(side, [])
+
+
+def charging(e, u):
+    return u.id in e.flags.get('charging', {}).get(u.side, [])
+
+
+def winded(e, u):
+    return u.id in e.flags.get('winded', {}).get(u.side, [])
+
+
+def SUPPLY_SOURCES(e, side):
+    """A warrior must be within COMMAND hexes of a Voice of its hive,
+    not through the enemy, to hear the hive-mind."""
+    return [u.hex for u in e.alive(side) if u.kind == 'voice'], COMMAND
+
+
+def ROOM(e, h, unit):
+    """Warriors of different castes won't share a hex (Voices and workers
+    go with anyone)."""
+    if unit.kind not in WARRIORS:
+        return True
+    return all(x.kind == unit.kind or x.kind not in WARRIORS
+               for x in e.at(h, unit.side) if x is not unit)
+
+
+def ENTER_COST(e, unit, a, b, c):
+    side = getattr(unit, 'side', None)
+    if side is None:                    # the computer's map of distances
+        return c
+    if e.board.terrain_name(b) == 'mound' and b not in MOUNDS[side]:
+        return None                     # no way into the enemy's mound
+    if unit.kind == 'worker':
+        if b in e.enemy_zoc(side) and not any(
+                x.attack_full > 0 for x in e.at(b, side) if x is not unit):
+            return None                 # not past the enemy alone
+        if load(unit):
+            c *= LADEN
+    if b in e.enemy_hexes(side):
+        # an overrun: only with odds to spare
+        if side != e.side:
+            return None
+        o = e.odds(b, [unit])
+        if o['att'] < OVERRUN_ODDS * o['dfn']:
+            return None
+    if winded(e, unit):
+        c *= 2
+    return c
+
+
+def ATTACK_STRENGTH(e, target, attackers, support, att, notes):
+    """+1 for each attacker whose caste is good against one of the
+    defenders', +1 for each coming from the defenders' rear (the side of
+    their own mound), and a charging Crusher or Lancer doubles its own
+    strength."""
+    defenders = [x for x in e.at(target) if x.side != e.side]
+    if not defenders:
+        return att
+    kinds = {x.kind for x in defenders}
+    caste = sum(1 for u in attackers if PREY.get(u.kind) in kinds)
+    rear = FACING_REAR[defenders[0].side]
+    behind = sum(1 for u in attackers
+                 if direction(target, u.hex) in rear)
+    charge = sum(u.attack / (2 if u.oos else 1) for u in attackers
+                 if charging(e, u))
+    if caste:
+        notes.append('castes +%d' % caste)
+    if behind:
+        notes.append('rear +%d' % behind)
+    if charge:
+        notes.append('charge +%d' % charge)
+    return att + caste + behind + charge
+
+
+# ----------------------------------------------------------- orders
+
+def gather_why(e, u):
+    if e.phase != 'move':
+        return 'only in the movement phase'
+    if u.attacked:
+        return 'has gathered this turn'
+    if not pile_at(e, u.hex):
+        return 'no food here'
+    return None
+
+
+def unload_why(e, u):
+    if e.phase != 'move':
+        return 'only in the movement phase'
+    if u.hex not in MOUNDS[u.side]:
+        return 'only at the hive mound'
+    return None
+
+
+def charge_why(e, u):
+    if e.phase != 'move':
+        return 'only in the movement phase'
+    if charging(e, u):
+        return 'is charging'
+    if winded(e, u):
+        return 'is winded from its last charge'
+    if u.moved:
+        return 'only before it moves'
+    if u.oos:
+        return 'out of command'
+    if u.disabled:
+        return 'is stunned'
+    return None
+
+
+def ACTIONS(e, u):
+    if e.phase != 'move':
+        return []
+    if u.kind == 'worker':
+        if load(u):
+            return [('Unload (%d food)' % load(u), 'unload',
+                     unload_why(e, u))]
+        n = pile_at(e, u.hex)
+        return [('Gather%s' % (' %d food' % min(n, CARRY) if n else ''),
+                 'gather', gather_why(e, u))]
+    if u.kind in CHARGERS:
+        return [('Charge', 'charge', charge_why(e, u))]
+    return []
+
+
+def ACT(e, u, key):
+    if key == 'gather' and not gather_why(e, u):
+        n = take_food(e, u.hex, CARRY)
+        set_load(u, n)
+        u.mp = 0
+        u.attacked = True
+        e.events.append(('popup', u.hex, '%d food' % n, (250, 220, 120)))
+        e.say('%s takes up %d food at %s.' % (u.long, n, e.place(u.hex)))
+    elif key == 'unload' and not unload_why(e, u):
+        unload(e, u)
+    elif key == 'charge' and not charge_why(e, u):
+        side_flag(e, 'charging', u.side).append(u.id)
+        u.mp += CHARGE_MP
+        e.events.append(('sound', 'hooves'))
+        e.say('%s charges!' % u.long)
+
+
+# ----------------------------------------------------- the hive's work
+
+def spawn_worker(e, side, h):
+    n = e.flags.setdefault('hatched', {}).get(side, 0) + 1
+    e.flags['hatched'][side] = n
+    u = e.spawn(dict(
+        id='%s-w%d' % (side, n), name='WORK', side=side, type='worker',
+        a=0, d=1, m=5, steps=1, hex=hid(h), size='',
+        long='%s workers' % ('Ochre' if side == 'oc' else 'Cinder'),
+        formation='Empty-handed', load=0))
+    return u
+
+
+def hatch(e, side):
+    """The mound sends out workers to make up WORKERS in the valley,
+    from the hexes of the mound nearest its middle that no enemy holds
+    at bay."""
+    have = len([u for u in e.alive(side) if u.kind == 'worker'])
+    mid = COLS // 2
+    spots = sorted(MOUNDS[side], key=lambda h: (abs(h[0] - mid), h[0]))
+    ez = e.enemy_zoc(side)
+    free = [h for h in spots if h not in ez] or spots
+    n = 0
+    while have < WORKERS:
+        spawn_worker(e, side, free[n % len(free)])
+        have += 1
+        n += 1
+    return n
+
+
+def SETUP(e):
+    """Grain in the fields and six workers out of each mound."""
+    for r, row in enumerate(MAP):
+        for c, ch in enumerate(row):
+            if ch in GRAIN:
+                add_food(e, (c, r), grain=GRAIN[ch])
+    for side in ('oc', 'ci'):
+        hatch(e, side)
+
+
+def ON_TURN(e, side):
+    ch = e.flags.setdefault('charging', {})
+    e.flags.setdefault('winded', {})[side] = ch.get(side, [])
+    ch[side] = []
+    for u in e.alive(side):
+        if load(u) and u.hex in MOUNDS[side]:
+            unload(e, u)
+    n = hatch(e, side)
+    if n and e.turn > 1:
+        e.say('%d new worker%s come%s out of the %s.' % (
+            n, '' if n == 1 else 's', 's' if n == 1 else '',
+            'Ochre Mound' if side == 'oc' else 'Cinder Mound'))
+    if e.turn == 1 and side == 'oc':
+        e.say('The harvest columns go out into the valley of the Sallow. '
+              'Fifteen days to the frost.')
+    if e.turn == TURNS and side == 'oc':
+        e.say('The last day: the frost comes tonight.')
+
+
+def ON_ELIMINATE(e, u, where):
+    """The dead are food, and so is what a worker was carrying."""
+    if where is None:
+        return
+    add_food(e, where, grain=load(u), flesh=FOOD.get(u.kind, 2))
+    if load(u):
+        set_load(u, 0)
+    if u.kind == 'voice':
+        e.say('A Voice of the %s falls silent.' % e.side_name(u.side))
+
+
+def ON_END_TURN(e):
+    if e.turn == TURNS:
+        for u in e.alive():
+            if load(u) and u.hex in MOUNDS[u.side]:
+                unload(e, u)
+    elif not on_field(e) and not carried(e, 'oc') and \
+            not carried(e, 'ci'):
+        e.finish()
+
+
+def VICTORY(e):
+    """The fuller larder wins; by MARGIN or more, a great harvest.  The
+    Ochre Hive, moving first, must finish THRESHOLD ahead (set from
+    games between computer players: ./mandible --simulate 60)."""
+    oc, ci = stored(e, 'oc'), stored(e, 'ci')
+    score = 'The Ochre Mound has stored %d food, the Cinder Mound %d.' % (
+        oc, ci)
+    m = oc - ci - THRESHOLD
+    if m == 0:
+        return None, 'A hungry winter for both. %s' % score
+    w = 'oc' if m > 0 else 'ci'
+    if abs(m) >= MARGIN:
+        return w, ('%s great harvest. %s Its brood will swarm in the '
+                   'spring.' % (e.side_name(w, 'adj'), score))
+    return w, ('%s victory. %s The %s will see the thaw a little '
+               'fatter.' % (e.side_name(w, 'adj'), score,
+                            e.side_name(w)))
+
+
+THRESHOLD = 0
+MARGIN = 15
+
+
+# ------------------------------------------------------------- the units
+
+UNIT_TYPES = {
+    'crusher': dict(name='Crushers', symbol='crusher', move='wade',
+                    fight='swords', fate='are broken open'),
+    'lancer':  dict(name='Lancers', symbol='lancer', move='foot',
+                    fight='swords', fate='are cut down'),
+    'scyther': dict(name='Scythers', symbol='scyther', move='foot',
+                    fight='swords', fate='are torn apart'),
+    'ripper':  dict(name='Rippers', symbol='ripper', move='scuttle',
+                    fight='swords', fate='are crushed'),
+    'voice':   dict(name='Voice', symbol='voice', move='foot',
+                    supply=False, fate='is silenced'),
+    'worker':  dict(name='Workers', symbol='worker', move='foot',
+                    zoc=False, stack=0, under=True, supply=False,
+                    values=lambda u: '+%d' % load(u) if load(u) else
+                    '0-1-5', fate='are killed'),
+}
+
+counters.PICTURES['crusher'] = [
+    '#.........#', '.#.#####.#.', '..#######..', '.#+#####+#.',
+    '#.#######.#', '.#.#####.#.', '#..#####..#', '....###....']
+counters.PICTURES['lancer'] = [
+    '.....#.....', '.....#.....', '....###....', '..#.#+#.#..',
+    '.#.#####.#.', '#..#####..#', '.#..###..#.', '#...#.#...#']
+counters.PICTURES['scyther'] = [
+    '##.......##', '..#.....#..', '...#.#.#...', '..#.###.#..',
+    '....#+#....', '...#####...', '..#.###.#..', '.#..#.#..#.']
+counters.PICTURES['ripper'] = [
+    '...........', '#.........#', '.#.#.#.#.#.', '.#########.',
+    '##+#####+##', '.#########.', '#.#.#.#.#.#', '...........']
+counters.PICTURES['voice'] = [
+    '#.........#', '.#.......#.', '..#.###.#..', '...#+++#...',
+    '...#+#+#...', '...#####...', '....###....', '...#.#.#...']
+counters.PICTURES['worker'] = [
+    '...........', '.#.......#.', '..#.....#..', '...##.##...',
+    '..##.#.##..', '..##.#.##..', '.#..#.#..#.', '...........']
+
+
+def _picture_symbol(name):
+    """The same insect on a counter in the plain style, in its box."""
+    def draw(p, x, y, w, h, c):
+        counters.picture(p, name, x, y, w, h, c, c)
+    grognard.symbol(name)(draw)
+
+
+for _n in ('crusher', 'lancer', 'scyther', 'ripper', 'voice', 'worker'):
+    _picture_symbol(_n)
+
+# (a, d, m) for each caste
+STATS = {'crusher': (5, 4, 3), 'lancer': (4, 3, 4), 'scyther': (4, 3, 4),
+         'ripper': (3, 3, 5), 'voice': (1, 2, 4)}
+NAMES = {'crusher': 'CRUSH', 'lancer': 'LANCE', 'scyther': 'SCYTH',
+         'ripper': 'RIP', 'voice': 'VOICE'}
+# The Ochre Hive's column, north of the river.  The Cinder Hive's is the
+# same turned about, and each caste moved one along the cycle (its
+# Crushers are Lancers, and so on), so that the two armies are matched
+# as rock is to paper.
+SHIFT = {'crusher': 'lancer', 'scyther': 'crusher', 'ripper': 'scyther',
+         'lancer': 'ripper', 'voice': 'voice'}
+OCHRE = [
+    ('crusher', '0304'), ('crusher', '0704'), ('crusher', '1104'),
+    ('crusher', '1504'), ('scyther', '0403'), ('scyther', '0903'),
+    ('scyther', '1203'), ('ripper', '0203'), ('ripper', '1503'),
+    ('lancer', '0504'), ('lancer', '1304'), ('voice', '0503'),
+    ('voice', '1303'),
+]
+
+
+def _units():
+    out = []
+    count = {}
+    for side, adj in (('oc', 'Ochre'), ('ci', 'Cinder')):
+        for kind, h in OCHRE:
+            if side == 'ci':
+                kind, h = SHIFT[kind], hid(mirror(h))
+            a, d, m = STATS[kind]
+            k = count[(side, kind)] = count.get((side, kind), 0) + 1
+            out.append(dict(
+                id='%s-%s%d' % (side, kind, k), name=NAMES[kind],
+                side=side, type=kind, a=a, d=d, m=m, hex=h, size='',
+                steps=1 if kind == 'voice' else 2,
+                long='%s %s %d' % (adj, UNIT_TYPES[kind]['name'].lower(),
+                                   k) if kind != 'voice' else
+                '%s Voice %d' % (adj, k),
+                formation='The %s harvest column' % adj))
+    return out
+
+
+UNITS = _units()
+
+
+# ------------------------------------------------------- the computer
+
+class Hivemind(ai.AI):
+    """The stock computer player, taught the harvest: workers go to the
+    nearest food no other worker is after and bring it home, warriors
+    guard the fields and hunt the enemy's workers and seek out the
+    castes they're good against, Voices keep their warriors in reach,
+    and Crushers and Lancers charge when there's something to hit."""
+
+    def begin(self):
+        super().begin()
+        e = self.e
+        self.home = MOUNDS[self.side]
+        self.food = {parse(k): sum(v) for k, v in piles(e).items()}
+        self.danger = self.dangers()
+        self.plan_workers()
+
+    def dangers(self):
+        """{hex: strength} of the enemy warriors that could get next to
+        a hex in their next turn, charging if they can."""
+        e = self.e
+        out = {}
+        for x, xh in self.enemies():
+            if x.kind not in WARRIORS or not x.alive:
+                continue
+            mp = x.max_mp
+            if x.id in e.flags.get('charging', {}).get(x.side, []):
+                mp = mp // 2                # winded next turn
+            elif x.kind in CHARGERS:
+                mp += CHARGE_MP
+            for h in within(xh, mp + 1):
+                out[h] = out.get(h, 0) + x.attack_full
+        return out
+
+    def worker_threat(self, h):
+        """Enemy warriors that could reach a hex next turn."""
+        return self.danger.get(h, 0)
+
+    def plan_workers(self):
+        """Send each empty-handed worker to a pile, nearest and richest
+        first, no more workers to a pile than it can fill."""
+        e = self.e
+        self.target = {}
+        free = [u for u in e.alive(self.side)
+                if u.kind == 'worker' and not load(u)]
+        if not free or not self.food:
+            return
+        cands = []
+        for p, n in self.food.items():
+            f = self.field([p], 'foot')
+            danger = self.worker_threat(p)
+            for u in free:
+                d = f.get(u.hex)
+                if d is None:
+                    continue
+                cost = d - min(n, CARRY) * 0.35 + danger * 0.15
+                cands.append((cost, u.id, p))
+        cands.sort()
+        left = dict(self.food)
+        for cost, uid, p in cands:
+            if uid in self.target or left.get(p, 0) <= 0:
+                continue
+            self.target[uid] = p
+            left[p] -= CARRY
+
+    def next_move(self):
+        e = self.e
+        if e.phase == 'move':
+            for u in e.alive(self.side):
+                if u.kind == 'worker':
+                    if load(u) and not unload_why(e, u):
+                        return ('act', u.id, 'unload')
+                    if not load(u) and not gather_why(e, u):
+                        return ('act', u.id, 'gather')
+                elif u.kind in CHARGERS and u.id not in self.done and \
+                        not charge_why(e, u) and self.charge_worth(u):
+                    return ('act', u.id, 'charge')
+        return super().next_move()
+
+    def charge_worth(self, u):
+        """Something to hit within a charge's reach that it isn't
+        already next to, or something it's good against."""
+        reach = u.mp + CHARGE_MP + 1
+        for x, h in self.enemies():
+            d = distance(u.hex, h)
+            if d <= reach and (d > u.mp // 2 or beats(u, x) or
+                               x.kind == 'worker'):
+                return True
+        return False
+
+    def score(self, u, h):
+        if u.kind == 'worker':
+            return self.worker_score(u, h)
+        if u.kind == 'voice':
+            return self.voice_score(u, h)
+        s = super().score(u, h)
+        e = self.e
+        near = [x for x, xh in self.enemies() if distance(h, xh) == 1]
+        for x in near:
+            if beats(u, x):
+                s += 2.5
+            if beats(x, u):
+                s -= 3.0
+            if x.kind == 'worker':
+                s += 1.5 + load(x) * 0.4
+        # the hunt: the enemy's workers, and what they carry
+        for x, xh in self.enemies():
+            if x.kind == 'worker':
+                d = distance(h, xh)
+                s += (1.0 + load(x) * 0.3) * 2.0 / (1 + d / 2)
+            elif beats(u, x):
+                s += 1.2 / (1 + distance(h, xh) / 2)
+        # the fields: guard the food in the valley
+        for p, n in self.food.items():
+            d = distance(h, p)
+            if d <= 4:
+                s += min(n, 10) * 0.08 / (1 + d)
+        # keep within the Voice's reach
+        voices = [x.hex for x in e.alive(self.side) if x.kind == 'voice']
+        if voices and min(distance(h, v) for v in voices) > COMMAND:
+            s -= 4
+        return s
+
+    def worker_score(self, u, h):
+        e = self.e
+        s = 0.0
+        friends = [x for x in e.at(h, self.side)
+                   if x is not u and x.attack_full > 0]
+        thr = self.worker_threat(h)
+        if thr:
+            s -= thr * 0.2 if friends else 8 + thr * 0.6
+        adj = sum(1 for x, xh in self.enemies()
+                  if distance(h, xh) == 1 and x.attack_full > 0)
+        s -= adj * (4 if friends else 12)
+        n = load(u)
+        if n:
+            d = self.field(self.home, 'foot').get(h, 99)
+            s += (20 + n) - d * (3 + n * 0.3)
+            if h in self.home:
+                s += 20
+            return s
+        t = self.target.get(u.id)
+        if t is None or not pile_at(e, t):
+            live = [p for p in self.food if pile_at(e, p)]
+            if not live:
+                d = self.field(self.home, 'foot').get(h, 99)
+                return s - d
+            t = min(live, key=lambda p: distance(u.hex, p) -
+                    min(pile_at(e, p), CARRY) * 0.35)
+            self.target[u.id] = t
+        d = self.field([t], 'foot').get(h, 99)
+        s += 30 - d * 3
+        if h == t:
+            s += 15
+        return s
+
+    def voice_score(self, u, h):
+        e = self.e
+        mine = [x for x in e.alive(self.side) if x.kind in WARRIORS]
+        within = sum(1 for x in mine if distance(h, x.hex) <= COMMAND - 1)
+        s = within * 2.0
+        if mine:
+            s -= min(distance(h, x.hex) for x in mine) * 0.5
+        s -= self.threat.get(h, 0) * 0.25
+        adj = sum(1 for x, xh in self.enemies()
+                  if distance(h, xh) == 1 and x.attack_full > 0)
+        s -= adj * 8
+        if any(x.kind in WARRIORS for x in e.at(h, self.side)):
+            s += 2              # behind a shield
+        if h == u.hex:
+            s += 0.3
+        return s
+
+    def expected(self, target, attackers, support):
+        v, o = super().expected(target, attackers, support)
+        if v > -99:
+            ds = [x for x in self.e.at(target) if x.side != self.side]
+            v += sum(load(x) for x in ds) * 0.15
+            v += sum(0.6 for x in ds if x.kind == 'voice')
+        return v, o
+
+    def choose_advance(self, result):
+        """Onto the food, if the fight was for a pile."""
+        out = super().choose_advance(result)
+        if not out and pile_at(self.e, result['target']):
+            cands = [u for u in result.get('advance', []) if u.alive]
+            out = [u.id for u in cands[:1]]
+        return out
+
+
+AI_CLASS = Hivemind
+
+
+# ------------------------------------------------------- the food on the map
+
+def DRAW_MAP(g, s):
+    """A sheaf for grain and a husk for the dead, with how much there
+    is."""
+    e = g.e
+    v = g.view
+    shown = set(v.visible_hexes())
+    geo = v.geo
+    x0c, y0c, x1c, y1c = v.clip()
+    for k, (gr, fl) in piles(e).items():
+        h = parse(k)
+        if h not in shown:
+            continue
+        sx, sy = v.to_screen(h)
+        x = int(sx - geo.dx * 0.42)
+        y = int(sy + geo.dy * 0.12)
+        r = max(2, geo.dy // 9)
+        s.set_clip(x0c, y0c, x1c - x0c, y1c - y0c)
+        if gr:
+            gold, dark = rgb('#f0d060'), rgb('#6a5010')
+            for i in (-1, 0, 1):
+                s.rect(x + i * r, y - r * 2, max(1, r // 2) + 1, r * 3,
+                       dark)
+                s.rect(x + i * r, y - r * 2, max(1, r // 2), r * 3 - 1,
+                       gold)
+            s.rect(x - r, y, r * 2 + 2, max(1, r // 2), dark)
+        if fl:
+            hx = x + (r * 3 if gr else 0)
+            s.rect(hx - r, y - r, r * 2 + 1, r * 2, rgb('#2a1008'))
+            s.rect(hx - r + 1, y - r + 1, r * 2 - 1, r * 2 - 2,
+                   rgb('#a04a30'))
+        n = gr + fl
+        if v.zoom >= 1:           # over the sheaf, clear of place names
+            s.text(x - r, y - r * 2 - 11, str(n), (255, 250, 220),
+                   (0, 0, 0))
+        else:
+            counters.tiny_text(s, x - r + 1, y - r * 2 - 5, str(n),
+                               (0, 0, 0))
+            counters.tiny_text(s, x - r, y - r * 2 - 6, str(n),
+                               (255, 250, 220))
+        s.set_clip()
+
+
+@grognard.widget('harvest')
+class Harvest(grognard.Widget):
+    """What each hive has stored and is carrying, and what's left in the
+    valley."""
+
+    def height(self, g, w):
+        return 14 + 11 * 3
+
+    def draw(self, g, s, r):
+        from grognard.widgets import panel, ch
+        x, y, w, h = r
+        panel(g, s, r, 'Harvest')
+        e = g.e
+        yy = y + 13
+        for sid in e.order:
+            side = e.sides[sid]
+            s.rect(x + 5, yy + 1, 7, 7, rgb(side['colour']))
+            s.frame(x + 5, yy + 1, 7, 7, (0, 0, 0))
+            s.text(x + 15, yy, str(stored(e, sid)), ch(g, 'accent'))
+            c = carried(e, sid)
+            if c:
+                s.text(x + w - 5, yy, '+%d' % c, ch(g, 'text'),
+                       align='right')
+            yy += 11
+        s.text(x + 5, yy, 'Field', ch(g, 'dim'))
+        s.text(x + w - 5, yy, str(on_field(e)), ch(g, 'text'),
+               align='right')
+
+    def tap(self, g, x, y, r):
+        g.show_score()
+        return True
+
+
+PANELS = dict(
+    right=['date', 'harvest', 'phase', 'minimap', 'scroll'],
+    bottom=['unit', 'orders', 'log'],
+)
+CHROME = dict(bg='#181410', panel='#2a2218', light='#7a6a50',
+              dark='#060402', accent='#f0c850', button='#4a3e2c',
+              button_hi='#9a8664', button_lo='#181410', red='#c03020')
+
+HELP = [
+    "THE HARVEST. The Ochre Hive's mound is the top edge of the map and "
+    "the Cinder Hive's the bottom. Food lies in the valley between: "
+    "grain in the fields (a sheaf, with how much) and the dead (a husk) "
+    "wherever anything falls. A worker on food can Gather it (Orders, "
+    "in the movement phase), up to 8, which ends its move; a laden "
+    "worker moves slower (a hex costs half as much again) and Unloads "
+    "on any hex of its own mound. The fuller larder at the frost, after "
+    "day 15, wins; by 15 or more, a great harvest.",
+
+    "WORKERS can't fight and have no zone of control, take no room in a "
+    "hex, are hit last in a stack, and can't go into an enemy zone of "
+    "control unless a warrior of theirs is already there. Each mound "
+    "keeps six in the valley: lost ones are replaced at the start of "
+    "the hive's turn. A dead worker drops what it carried, and leaves "
+    "a body worth 1 more.",
+
+    "THE CASTES. Crushers break Scythers, Scythers cut down Rippers, "
+    "Rippers gut Lancers, and Lancers pierce Crushers: each attacker "
+    "adds 1 to the attack if a defender is of the caste it's good "
+    "against. Castes don't share a hex. Crushers wade the river for 1 "
+    "(it costs others 2); Rippers scuttle through sporewood and scree "
+    "for 1 (others 2, and the defenders gain a column there). Each hive "
+    "faces the other: an attacker from the defenders' rear (the side of "
+    "their own mound) adds 1 more.",
+
+    "CHARGES AND COMMAND. A Crusher or Lancer that hasn't moved can "
+    "Charge: 2 more to move, and its strength doubles in its attacks "
+    "this turn, but it's winded through its next turn (every hex costs "
+    "double) and can't charge again. A warrior more than 3 hexes from "
+    "a Voice of its hive (or cut off by the enemy) at the start of its "
+    "turn is out of command: half speed, half strength, no charge. A "
+    "unit can overrun a hex in its move at 5 to 1. A D result stuns "
+    "the defenders for their next turn.",
+]
+
+ICON = 'mandible'
+
+
+@grognard.icon('mandible')
+def draw_icon(p, n):
+    """A gold sheaf of grain between two great mandibles."""
+    p.fill('#2a2016')
+    p.rect(0, n * 0.72, n, n * 0.28, '#6a5a30')
+    for k in (-1, 0, 1):
+        x = n * (0.5 + k * 0.08)
+        p.line(x, n * 0.78, x + k * n * 0.05, n * 0.3, '#f0d060',
+               max(1, n // 20))
+        p.disc(x + k * n * 0.05, n * 0.3, n * 0.045, '#f0d060')
+    w = max(2, n // 12)
+    for sgn in (-1, 1):
+        cx = n * 0.5 + sgn * n * 0.34
+        p.line(cx, n * 0.86, cx - sgn * n * 0.04, n * 0.5, '#c89a38', w)
+        p.line(cx - sgn * n * 0.04, n * 0.5, cx - sgn * n * 0.2, n * 0.2,
+               '#c89a38', w)
+        p.line(cx - sgn * n * 0.2, n * 0.2, cx - sgn * n * 0.12,
+               n * 0.32, '#c89a38', max(1, w - 1))
+
+
+if __name__ == '__main__':
+    grognard.run(sys.modules[__name__])

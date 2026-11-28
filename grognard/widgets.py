@@ -486,7 +486,8 @@ class UnitInfo(Widget):
         if e.held(u):
             flags.append('HELD TO TURN %d' % u.spec['release'])
         if u.oos:
-            flags.append('OUT OF SUPPLY')
+            flags.append('OUT OF %s' % getattr(g.d, 'SUPPLY_WORD',
+                                                'supply').upper())
         if u.attacked:
             flags.append('attacked')
         if u.fired:
@@ -543,7 +544,8 @@ class UnitInfo(Widget):
                ch(g, 'text'))
         sh = ', '.join('%+d %s' % (n, why) for n, why in o['shifts'])
         if o['notes']:
-            sh = (sh + ', ' if sh else '') + 'river: half'
+            sh = (sh + ', ' if sh else '') + ', '.join(
+                'river: half' if n == 'river' else n for n in o['notes'])
         s.text(x + 6, y + 26, fit(sh or 'no shifts', w - 12), ch(g, 'dim'))
         if o['final'] < 0:
             s.text(x + 6, y + 37, 'Odds too low to attack.', ch(g, 'red'))

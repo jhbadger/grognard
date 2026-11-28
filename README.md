@@ -17,7 +17,7 @@ exception is text: the window draws it over the picture in a real font,
 so it stays smooth however big the window is (View, Text: pixels brings
 back the bitmap font).
 
-There are thirty-two games so far, in four kinds.
+There are thirty-three games so far, in four kinds.
 
 Twenty-two are historical battles, from the oldest to the newest:
 Carrhae, where the Parthian horse archers shot Crassus's legions to
@@ -58,14 +58,15 @@ the American invasion of the island in the missile crisis of October
 1962; and two from a Soviet attack on West Germany in November 1983,
 the Fulda Gap and the North German Plain.
 
-Four are science fiction: Saltmarsh, a raid in a far-future war of
+Five are science fiction: Saltmarsh, a raid in a far-future war of
 hovercraft and missile tanks in 2187 that uses the engine's optional
 rules for fast mechanized combat; Hollow Station, a mining colony on
 the ice in 2290 holding out against creatures that come up out of
 burrows until the shuttle lands; Terminator Line, an attack on an
-airless moon in 2311 that follows the line of dusk across it; and Far
+airless moon in 2311 that follows the line of dusk across it; Far
 Suns, a game of exploring, settling and conquering a cluster of stars,
-where you build your own units.
+where you build your own units; and Mandible, two hives of thinking
+insects fighting over a valley of grain, where the dead are food too.
 
 Two are fantasy: Nightspire, men, elves and dwarves storming a
 witch-king's citadel against orcs, trolls, the walking dead and a spell
@@ -190,6 +191,10 @@ west ahead of a dragon that burns the map as it goes.
 
 ```bash
 ./farsuns
+```
+
+```bash
+./mandible
 ```
 
 ```bash
@@ -1388,6 +1393,52 @@ suns, and neither knows where the other is.
   often, four games in five end with a homeworld taken, on turn 34 on
   average.
 
+### Mandible: the harvest war of the hives of Kessa
+
+Kessa is a world of long years and short autumns, and the thinking
+insects of its hive-cities store all summer for the winter. Between the
+Ochre Mound and the Cinder Mound lies a valley of wild grain, and every
+autumn both hives send their harvest columns into it. The hive with
+the fuller larder at the first frost wins.
+
+- **Fifteen turns** of a day. The Ochre Hive, from the north edge,
+  moves first; the Cinder Hive comes from the south. Both are in full
+  view. The map is the same turned about, and so are the armies, with
+  each caste moved one along the cycle.
+- **Food**: grain lies in the fields (5, or 10 in the two rich ones and
+  on the island at the ford), and everything that dies leaves a body
+  where it fell (a Crusher 4, other warriors and Voices 3, a worker 1),
+  for either hive. A worker on food can Gather up to 8 of it (Orders),
+  which ends its move; laden, it pays half as much again for every hex,
+  and it Unloads on any hex of its own mound. A cut field turns to
+  stubble.
+- **Workers** can't fight, have no zone of control, take no room and
+  are hit last in a stack; they can't go into an enemy zone of control
+  unless a warrior of theirs is there already. Each mound keeps six in
+  the valley. A dead worker drops what it carried.
+- **The castes**: Crushers break Scythers, Scythers cut down Rippers,
+  Rippers gut Lancers, and Lancers pierce Crushers. Each attacker adds 1
+  if a defender is of the caste it's good against, and 1 more if it
+  comes from the defenders' rear (each hive faces the other). Castes
+  don't share a hex. Crushers wade the Sallow for 1, Rippers scuttle
+  through sporewood and scree for 1.
+- **Charges and command**: a Crusher or Lancer that hasn't moved can
+  Charge: 2 more to move and double strength in its attacks, then it's
+  winded through its next turn (every hex costs double). Warriors more
+  than 3 hexes from a Voice of their hive, or cut off from it, are out
+  of command: half speed and strength, and no charging. Overruns need 5
+  to 1, and a D result stuns a stack for its next turn.
+- **Winning**: the fuller larder at the end; by 15 or more, a great
+  harvest. Computer against computer the Ochre Hive wins 28 games in
+  60, the Cinder Hive 30, and 2 are drawn; about a third are great
+  harvests. The grain is mostly gone by the sixth day, and the rest of
+  the game is a fight over the dead in the middle of the valley.
+
+The game is after Howard Thompson's *Chitin: I*, a Metagaming
+microgame of 1977: its rock-paper-scissors castes, its harvest and its
+cannibal arithmetic. The world, the names, the map and the numbers are
+new.
+
 ## Fantasy
 
 ### Nightspire: the storming of the Witch-King's citadel
@@ -1625,7 +1676,8 @@ The rules are the classic ones, and each part can be changed by a game:
   `ENTER_COST(engine, unit, a, b, cost)` can change the cost of any
   step, or forbid it with None (Trafalgar's wind).
 - **Stacking**: `STACK` units a hex (HQs don't count), or the terrain's
-  own `stack`.
+  own `stack`. `ROOM(engine, hex, unit)` can forbid a unit a hex
+  besides (Mandible's castes, which don't share).
 - **Combat**: adjacent units attack one hex together, each once a turn,
   each hex once a phase. Artillery adds its strength from up to its
   range, or bombards alone (and can't be hurt doing so). Up to
@@ -1638,7 +1690,10 @@ The rules are the classic ones, and each part can be changed by a game:
   fortifications), armour attacking into the `open` without anti-tank
   or armour defending shifts it one right, air power one right when the
   weather allows, and `COMBAT_SHIFTS(engine, hex, attackers, support)`
-  adds any others. Results are step losses, retreats, exchanges and
+  adds any others. `ATTACK_STRENGTH(engine, hex, attackers, support,
+  att, notes)` can change the attack's strength before the odds are
+  worked out (one kind of unit good against another), adding words to
+  `notes` for the odds panel. Results are step losses, retreats, exchanges and
   eliminations. Defenders who can't retreat stand and lose another step
   between them; in terrain that says `stand` (cities) they lose a step
   instead of retreating at all. Attackers may advance into an emptied
@@ -1647,7 +1702,11 @@ The rules are the classic ones, and each part can be changed by a game:
   `'E'`, `'W'` or hexes) up to `range`, through hexes free of the enemy
   and of their zones (unless friendly units hold them); roads count half.
   Out of supply: half movement, half attack. A weather's `airdrop` names
-  a side that's supplied regardless.
+  a side that's supplied regardless. `SUPPLY_SOURCES(engine, side)`
+  gives `(hexes, range)` instead, for sources that move (commanders a
+  unit must be in reach of; with none left, nothing is supplied);
+  `SUPPLY_WORD` names it in the log and the unit panel ('command'); and
+  a unit type with `supply: False` never runs short.
 - **Fog of war** (`FOG = True`): enemy units show within 2 hexes of your
   own (`spot`, 3 for reconnaissance), or 1 where they're in terrain that
   blocks sight (`los: False`), or in weather with its own `spot`; units
@@ -1859,7 +1918,14 @@ ships that take no room) and objectives that only one side scores; and
 `cuba` for units hidden in a different place each game (`SETUP`),
 militia raised every turn (`engine.spawn`), losses that score
 differently by side (`STEP_VP`) and some that don't score at all
-(`ON_ELIMINATE`).
+(`ON_ELIMINATE`); and `mandible` for food carried by units (picked
+up and put down with `ACTIONS`, the load kept in the unit's spec and
+shown by its type's `values`), units made in play every turn and from
+`SETUP`, stacks of one kind only (`ROOM`), strength added in code
+(`ATTACK_STRENGTH`: castes, facing and charges), command traced from
+units that move (`SUPPLY_SOURCES`), overruns only at long odds
+(`ENTER_COST`), terrain changed in play (`engine.alter`), a widget of
+its own, and a computer player that harvests (`AI_CLASS`).
 
 - `ID`, `TITLE`, `SUBTITLE`, `INTRO` (pages), `HELP` (pages added to the
   engine's), `ICON` (a function registered with `@grognard.icon`)
