@@ -202,6 +202,43 @@ class Playing(unittest.TestCase):
                 break
         self.assertTrue(e.side == self.side or e.over)
 
+    def test_tap_friend_after_move_selects_it(self):
+        """Right after a move, tapping a friend picks it up rather than
+        moving onto it; picking the mover afresh lets it stack there."""
+        g = self.g
+        e = g.e
+        p = g.play
+        for u in [u for u in e.alive(self.side) if u.mp > 0]:
+            self.tap_hex(u.hex)
+            if p.sel != [u.id] or not p.reach:
+                continue
+            for q in p.reach:
+                if q in e.enemy_zoc(u.side) or q in e.enemy_hexes(u.side) \
+                        or e.at(q):
+                    continue
+                vis = set(e.visible(self.side))
+                self.tap_hex(q)
+                if u.hex != q or set(e.visible(self.side)) != vis:
+                    break               # met someone: no undo
+                friends = [h for h in (p.reach or ())
+                           if p.stack_at(h, u.side)]
+                if friends:
+                    f = friends[0]
+                    self.tap_hex(f)
+                    self.assertEqual(u.hex, q)
+                    self.assertNotIn(u.id, p.sel)
+                    self.assertEqual(p.sel, [p.stack_at(f, u.side)[0].id])
+                    g.key('esc')
+                    self.tap_hex(q)
+                    self.assertEqual(p.sel, [u.id])
+                    self.tap_hex(f)
+                    self.assertEqual(u.hex, f)
+                    return
+                g.key('u')
+                if p.sel != [u.id]:
+                    break
+        self.skipTest('no move that ends next to a friend')
+
     def test_stack_strip(self):
         """Selecting a stack shows all its units in a strip, and tapping
         one there selects it."""

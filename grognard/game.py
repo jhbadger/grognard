@@ -311,6 +311,7 @@ class PlayMode(Mode):
     def __init__(self, g):
         self.g = g
         self.sel = []               # selected unit ids (a stack moves too)
+        self.just_moved = False     # sel is what just moved, not a fresh pick
         self.cursor = None          # a hex looked at
         self.reach = None
         self.target = None          # the hex an attack is planned on
@@ -334,13 +335,15 @@ class PlayMode(Mode):
 
     def clear(self):
         self.sel = []
+        self.just_moved = False
         self.reach = None
         self.target = None
         self.chosen = set()
 
-    def select(self, units):
+    def select(self, units, moved=False):
         g = self.g
         self.sel = [u.id for u in units]
+        self.just_moved = moved
         self.reach = None
         if units and self.human() and g.e.moving and \
                 all(u.side == g.e.side for u in units):
@@ -592,7 +595,7 @@ class PlayMode(Mode):
             self.undo = []
             g.after_engine()
             g.show_result(fight, mine=True)
-            self.select([u for u in moved if u.alive])
+            self.select([u for u in moved if u.alive], moved=True)
             return
         self.undo.append(rec)
         g.after_engine()
@@ -600,7 +603,7 @@ class PlayMode(Mode):
         if set(after) - set(before):
             self.undo = []
             g.flash('Contact!')
-        self.select(moved if all(u.mp > 0 for u in moved) else moved)
+        self.select(moved, moved=True)
 
     def do_undo(self):
         g = self.g
@@ -693,7 +696,11 @@ class PlayMode(Mode):
                 self.do_advance()
             return
         if self.human() and e.moving:
-            if self.sel and self.reach and h in self.reach:
+            # a tap on other friends right after a move picks them up; to
+            # stack onto them, pick the mover afresh first
+            fresh = [u for u in own if u.id not in self.sel]
+            if self.sel and self.reach and h in self.reach and \
+                    not (self.just_moved and fresh):
                 self.move_to(h)
                 return
             if own:
@@ -1984,8 +1991,10 @@ HELP = [
     "whose phase it is. The bar at the top has the menus.",
 
     "MOVING. Tap one of your units to select it: the hexes it can reach "
-    "light up. Tap one to move there. Each unit has movement points; "
-    "terrain costs more or less to enter, and roads are quickest. A unit "
+    "light up. Tap one to move there. A unit that has just moved stays "
+    "selected, but tapping another of your units then picks that one up; "
+    "to stack a unit onto friends, select it first, then tap them. Each "
+    "unit has movement points; terrain costs more or less to enter, and roads are quickest. A unit "
     "that moves next to an enemy unit (into its zone of control) must "
     "stop, unless a friendly unit is already there. Selecting a stack "
     "shows all its units in a strip in the corner of the map: tap one to "
