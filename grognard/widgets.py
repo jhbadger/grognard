@@ -406,7 +406,8 @@ class Minimap(Widget):
                 continue
             px, py = geo.center(u.hex)
             s.rect(x + 3 + int(px * k) - 1, y + 3 + int(py * k) - 1, 3, 3,
-                   rgb(g.e.sides[u.side]['colour']))
+                   rgb(u.spec.get('colour') or
+                       g.e.sides[u.side]['colour']))
         vx, vy, vw, vh = g.view.rect
         sc = k * g.view.art(0).w / max(1, g.view.art().w)
         s.set_clip(x + 3, y + 3, mw, mh)

@@ -1018,8 +1018,13 @@ class Engine:
     # ----------------------------------------------------------- combat
 
     def can_attack(self, u):
-        return u.alive and u.side == self.side and not u.attacked and \
-            not u.supports and u.attack > 0 and not u.disabled
+        """Whether u may attack now: CAN_ATTACK(engine, unit) can say
+        no (a bystander who won't fight)."""
+        if not (u.alive and u.side == self.side and not u.attacked and
+                not u.supports and u.attack > 0 and not u.disabled):
+            return False
+        hook = getattr(self.d, 'CAN_ATTACK', None)
+        return hook is None or bool(hook(self, u))
 
     def attackers_for(self, target):
         """The active side's units that could attack target: those next to
@@ -1067,8 +1072,13 @@ class Engine:
         out = set()
         if self.phase != 'combat':
             return out
+        # a game's own say on what may be attacked: CAN_TARGET(engine,
+        # hex) (not a neighbour on a hunch)
+        hook = getattr(self.d, 'CAN_TARGET', None)
         for h in self.enemy_hexes(self.side):
             if h in self.hit:
+                continue
+            if hook and not hook(self, h):
                 continue
             if self.attackers_for(h) or self.supporters_for(h):
                 out.add(h)

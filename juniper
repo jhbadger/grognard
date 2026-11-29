@@ -1,0 +1,1527 @@
+#!/usr/bin/env python3
+"""The Quiet: something has come to Juniper Falls.  A sample game for
+the Grognard engine, and an original one, after the old minigames of
+secret invasion.
+
+A week after Sputnik went up, something else came down in the hills
+above Juniper Falls, Oregon.  Now some of the townsfolk have gone
+quiet: polite, calm, and not themselves.  One player is the Quiet,
+taking the town over one neighbour at a time without being seen; the
+other is the town, rallying its people, finding out who has been taken
+and hunting for the thing that is doing it.  Play either side against
+the computer, or against a friend at the same screen.
+
+Run it with ./juniper (Python 3 with Tk, nothing else).  The game is
+saved to ~/.juniper.json.  ./juniper --selftest checks the map and
+plays a game between two computer players.
+"""
+
+import os
+import sys
+
+# Pydroid starts a script as a Tk app only if the script itself
+# imports tkinter; the engine importing it is not enough.
+try:
+    import tkinter                                     # noqa: F401
+except ImportError:
+    pass
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+import grognard                                        # noqa: E402
+from grognard import ai, counters, widgets             # noqa: E402
+from grognard.gfx import rgb                           # noqa: E402
+from grognard.hexgrid import (distance, hid, neighbours,  # noqa: E402
+                              parse, within)
+
+ID = 'juniper'
+TITLE = 'The Quiet'
+SUBTITLE = 'Something has come to Juniper Falls, October 1957'
+
+INTRO = [
+    "Juniper Falls, Oregon: a mill, a depot, a main street, eight "
+    "hundred people. A week after the Russians put their moon up, "
+    "something else came down in the hills above the town, and the "
+    "Ostrom boy swore he saw it fall. Nobody believed him.",
+
+    "Since then a few of the townsfolk have gone quiet. They're polite, "
+    "they smile, they go to work. But they don't laugh any more, and "
+    "they've taken to visiting their neighbours late at night. Whatever "
+    "came down is growing something in them, and it wants the town.",
+
+    "The Quiet must take Juniper Falls one neighbour at a time, without "
+    "being seen doing it. The town must win its people over, find out "
+    "who is still themselves, and hunt down the Mother Pod before "
+    "Monday morning.",
+]
+
+# ------------------------------------------------------------------ sides
+
+SIDES = [
+    dict(id='quiet', name='The Quiet', adj='Quiet', colour='#7aa848',
+         ink='#101808', posture='attack', singular=True,
+         about='The things that ride in the townsfolk. Every resident '
+               'not with the town moves for you, but only five a turn; '
+               'the rest wander. Take people over where nobody can see, '
+               'keep the Mother Pod hidden, and keep the town from '
+               'holding half its standing on Monday morning.'),
+    dict(id='town', name='Juniper Falls', adj='Town', colour='#3a5ea8',
+         ink='#f0f0ff', posture='attack', singular=True,
+         about='The Sheriff, the deputy and the doctor, and whoever '
+               'they can win over. Talk to people (it also smokes out '
+               'the taken), fight the ones who show themselves, question '
+               'and treat captives, and search the town for the Mother '
+               'Pod. Kill it and the town is saved; or hold half the '
+               'town\'s standing on Monday morning.'),
+]
+ORDER = ['quiet', 'town']
+
+TURNS = 12
+DAYS = ['Saturday', 'Sunday', 'Monday']
+
+
+def hour(t):
+    return 8 + 4 * (t - 1)
+
+
+def TURN_NAME(t):
+    """Four hours a turn, from Saturday morning to Monday's dawn."""
+    h = hour(t)
+    day = DAYS[h // 24]
+    h %= 24
+    names = {0: 'midnight', 12: 'noon'}
+    return (day, names.get(h) or '%d %s' % (h % 12 or 12,
+                                             'AM' if h < 12 else 'PM'))
+
+
+def night(e, t=None):
+    return hour(t or e.turn) % 24 in (20, 0, 4)
+
+
+STACK = 2
+FOG = True              # (everyone is seen: SPOT; the Pod is in hiding)
+ZOC = False
+DEFENSIVE_FIRE = 0
+COMBAT_SOUND = 'swords'
+STYLE = 'pictures'
+BRIEFING = True
+
+# Fists, shotguns and things with tendrils: someone goes down at every
+# odds.  A beaten resident is out of the fight (taken prisoner, dragged
+# off or killed); D R sends one running.
+CRT = {
+    'columns': ['1:2', '1:1', '1.5:1', '2:1', '3:1', '4:1'],
+    'rows': [
+        ['A1', 'A1', 'A1', '-', 'DR', 'D1'],
+        ['A1', 'A1', '-', 'DR', 'D1', 'D1'],
+        ['A1', '-', 'DR', 'D1', 'D1', 'D1'],
+        ['-', 'DR', 'EX', 'D1', 'D1', 'D1'],
+        ['DR', 'EX', 'D1', 'D1', 'D1', 'D1'],
+        ['EX', 'D1', 'D1', 'D1', 'D1', 'D1'],
+    ],
+}
+
+MOVERS = 5              # residents the Quiet may move (or hold) a turn
+WANDER = 0.75           # the chance each of the rest wanders a turn
+START_TAKEN = 2         # how many the Quiet have at the start
+POD = 12                # the Mother Pod's strength
+CAPTURE = 2 / 3.0       # the chance a beaten Quiet is taken alive
+DRAGGED = 0.5           # the chance a beaten townsman is dragged off
+
+# --------------------------------------------------------------- the map
+
+LEGEND = {'.': 'yard', 's': 'street', 'h': 'house', 'B': 'hall',
+          'f': 'woods', '~': 'river', 'b': 'bridge', '#': 'rail',
+          'c': 'cemetery', 'p': 'square', ':': 'farm'}
+
+MOVE = dict
+TERRAIN = {
+    'yard':     dict(name='Yards and fences', colour='#8aa860',
+                     ink='#6e8c48', pattern='grass', edge='#5a7038', z=1,
+                     shift=0, open=True, los=True, move=MOVE(foot=2)),
+    'street':   dict(name='Street', colour='#8c8a84', ink='#6a6864',
+                     pattern='grass', edge='#5a5854', z=2, shift=0,
+                     open=True, los=True, move=MOVE(foot=1)),
+    'house':    dict(name='Houses', colour='#9a9278', ink='#7a3a2a',
+                     pattern='town', edge='#4a4434', z=6, shift=-1,
+                     open=False, los=True, indoors=True,
+                     move=MOVE(foot=1)),
+    'hall':     dict(name='Building', colour='#a09a8c', ink='#5a4a6a',
+                     pattern='city', edge='#3a342e', z=7, shift=-1,
+                     open=False, los=True, indoors=True,
+                     move=MOVE(foot=1)),
+    'woods':    dict(name='Woods', colour='#4e7a34', ink='#2f5420',
+                     pattern='pines', edge='#1f3a14', z=5, shift=-1,
+                     open=False, los=True, indoors=True,
+                     move=MOVE(foot=2)),
+    'river':    dict(name='Juniper River', colour='#3a6aa8',
+                     ink='#6a9ad0', pattern='water', edge='#20406a', z=9,
+                     move={}, shift=0, open=False, los=True,
+                     impassable=True),
+    'bridge':   dict(name='Mill Street bridge', colour='#7a7064',
+                     ink='#5a5048', pattern='rough', edge='#3a3028', z=8,
+                     shift=0, open=True, los=True, move=MOVE(foot=1)),
+    'rail':     dict(name='Railroad', colour='#8a7a64', ink='#4a3a2a',
+                     pattern='rough', edge='#4a3a2a', z=3, shift=0,
+                     open=True, los=True, move=MOVE(foot=1)),
+    'cemetery': dict(name='Cemetery', colour='#7a9a68', ink='#c8c8c0',
+                     pattern='rough', edge='#4a6a3a', z=2, shift=0,
+                     open=True, los=True, move=MOVE(foot=1)),
+    'square':   dict(name='Town square', colour='#7ab060', ink='#5a9048',
+                     pattern='grass', edge='#4a7a30', z=2, shift=0,
+                     open=True, los=True, move=MOVE(foot=1)),
+    'farm':     dict(name='Farmland', colour='#b4b46e', ink='#98944c',
+                     pattern='fields', edge='#7a7a40', z=1, shift=0,
+                     open=True, los=True, move=MOVE(foot=2)),
+}
+
+COLS, ROWS = 24, 16
+STREET_ROWS = (3, 7, 11)
+STREET_COLS = (2, 8, 14, 20)
+
+# Every building the game names: (name, hex, whether the Pod might be
+# hidden there).
+BUILDINGS = [
+    ("Sheriff's Office", '0607', False),
+    ('Phone Exchange', '0707', False),
+    ('Town Hall', '1107', False), ('Bank', '1207', False),
+    ('Diner', '1309', False), ('Drugstore', '1407', False),
+    ('Bijou Theatre', '1707', True), ('Hardware', '1807', False),
+    ('Beauty Parlor', '2209', False), ('Garage', '0509', False),
+    ('Clinic', '0709', False), ('Library', '1711', False),
+    ('Lodge Hall', '1909', True), ('Church', '0603', False),
+    ('Depot', '1303', True), ('Old Schoolhouse', '1803', True),
+    ('Clarion', '0505', False), ('School', '1205', False),
+    ('Grange Hall', '1705', True), ('Ice House', '0413', True),
+    ('Lumber Mill', '0813', True), ('Feed and Seed', '1213', True),
+    ('Motel', '1913', True), ('Cannery', '1716', True),
+]
+CANDIDATES = [h for _, h, c in BUILDINGS if c]
+HOUSES = ['0103', '0203', '0805', '1005', '1405', '1905', '2003',
+          '2303', '0107', '0207', '1007', '2207', '0111', '0411', '0611',
+          '1611', '1811', '2011', '2309', '2211', '2411', '1001', '0701',
+          '2313', '1413', '1013']
+
+
+def _map():
+    rows = [['.'] * COLS for _ in range(ROWS)]
+    for c in range(COLS):
+        rows[0][c] = ':'
+        rows[1][c] = '#'
+        rows[13][c] = rows[14][c] = '~'
+        rows[15][c] = 'f'
+    for c in (0, 1, 2, 21, 22, 23):
+        rows[0][c] = 'f'
+    for r in range(8, 13):
+        rows[r][0] = 'f'
+    for r in STREET_ROWS:
+        for c in range(COLS):
+            rows[r][c] = 's'
+    for c in STREET_COLS:
+        for r in range(2, 13):
+            rows[r][c] = 's'
+    for r in (13, 14):
+        rows[r][14] = 'b'
+    rows[15][14] = rows[15][15] = 's'
+    for c in (21, 22, 23):
+        for r in (4, 5, 6):
+            rows[r][c] = 'c'
+    for c in range(9, 14):
+        for r in (8, 9, 10):
+            rows[r][c] = 'p'
+    for h in HOUSES:
+        c, r = parse(h)
+        if rows[r][c] in '.:':
+            rows[r][c] = 'h'
+    for _, h, _ in BUILDINGS:
+        c, r = parse(h)
+        rows[r][c] = 'B'
+    rows[0][6] = 'h'                    # the Ostrom farm
+    return [''.join(r) for r in rows]
+
+
+MAP = _map()
+
+LABELS = dict({h: n for n, h, _ in BUILDINGS},
+              **{'0701': 'Ostrom farm', '2306': 'Cemetery',
+                 '1210': 'Town square', '1514': 'Bridge',
+                 '0302': 'Railroad'})
+
+
+def indoors(e, h):
+    t = e.board.terrain(h)
+    return bool(t and t.get('indoors'))
+
+
+# ------------------------------------------------------------- the people
+
+# (id, counter name, full name, job, influence, combat, movement, where
+# they start)
+PEOPLE = [
+    ('brody', 'BRODY', 'Sheriff Walt Brody', 'Sheriff', 14, 5, 4,
+     "Sheriff's Office"),
+    ('pruitt', 'PRUITT', 'Deputy Earl Pruitt', 'Deputy sheriff', 8, 4, 4,
+     "Sheriff's Office"),
+    ('lund', 'LUND', 'Reverend Amos Lund', 'Pastor', 19, 1, 3, 'Church'),
+    ('teddy', 'TEDDY', 'Teddy Lund', "The pastor's boy", 3, 2, 5,
+     'Church'),
+    ('granger', 'MAYOR', 'Mayor Hollis Granger', 'Mayor', 17, 2, 3,
+     'Town Hall'),
+    ('edna', 'EDNA', 'Edna Granger', "President, Women's Club", 12, 1, 3,
+     'Town Hall'),
+    ('okada', 'OKADA', 'Dr. Ruth Okada', 'Town doctor', 16, 2, 4,
+     'Clinic'),
+    ('ida', 'IDA', 'Ida Pell', 'Schoolteacher', 13, 1, 3, 'School'),
+    ('jimmy', 'JIMMY', 'Jimmy Pell', 'Paperboy', 2, 1, 6, 'Clarion'),
+    ('mott', 'MOTT', 'Frank Mott', 'Editor of the Clarion', 13, 1, 3,
+     'Clarion'),
+    ('webb', 'WEBB', 'Cyrus Webb', 'Bank manager', 15, 1, 3, 'Bank'),
+    ('lou', 'LOU', 'Lou Castellano', 'Owns the diner', 10, 2, 3,
+     'Diner'),
+    ('dot', 'DOT', 'Dot Castellano', 'Waitress', 7, 1, 4, 'Diner'),
+    ('ferris', 'FERRIS', 'Nate Ferris', 'Pharmacist', 11, 1, 3,
+     'Drugstore'),
+    ('agnes', 'AGNES', 'Agnes Moore', 'Telephone operator', 9, 1, 3,
+     'Phone Exchange'),
+    ('dozier', 'DOZIER', 'Hank Dozier', 'Mechanic', 6, 4, 4, 'Garage'),
+    ('coach', 'COACH', 'Ray Tolliver', 'Football coach', 10, 4, 4,
+     'School'),
+    ('larkin', 'LARKIN', 'Bud Larkin', 'Mill foreman', 9, 4, 4,
+     'Lumber Mill'),
+    ('swede', 'SWEDE', 'Swede Halvorsen', 'Logger', 4, 5, 4,
+     'Lumber Mill'),
+    ('gus', 'GUS', 'Gus Tate', 'Handyman, and a drinker', 3, 3, 4,
+     'Ice House'),
+    ('vance', 'VANCE', 'Gertrude Vance', 'Librarian', 10, 1, 3,
+     'Library'),
+    ('beck', 'BECK', 'Lyle Beck', 'Station agent', 7, 2, 3, 'Depot'),
+    ('ostrom', 'OSTROM', 'Carl Ostrom', 'Farmer', 5, 3, 3, 'Ostrom farm'),
+    ('rosa', 'ROSA', 'Rosa Ibarra', 'Keeps the motel', 6, 2, 3, 'Motel'),
+    ('vern', 'VERN', 'Vern Sickles', 'Hardware store', 8, 3, 3,
+     'Hardware'),
+    ('mae', 'MAE', 'Mae Dupree', 'Beautician', 8, 1, 3, 'Beauty Parlor'),
+    ('sid', 'SID', 'Sid Marsh', 'Projectionist', 5, 2, 3,
+     'Bijou Theatre'),
+]
+TOWN_START = ('brody', 'pruitt', 'okada')
+LAWMEN = ('brody', 'pruitt')
+DOCTOR = 'okada'
+
+PLAIN, SKEPTIC, WARY, CAPTIVE = '#dccfae', '#b0a690', '#ecd47a', \
+    '#5e7a44'
+
+UNIT_TYPES = {
+    'folk': dict(name='', symbol='person', move='foot', supply=False,
+                 fate='goes down',
+                 values=lambda u: '%d-%d-%d' % (
+                     u.spec.get('inf', 0), u.attack, u.max_mp)),
+    'pod':  dict(name='', symbol='pod', move='foot', supply=False,
+                 stack=0, fate='bursts', zoc=False),
+}
+
+counters.PICTURES['person'] = [
+    '....###....', '....###....', '.....#.....', '...#####...',
+    '..#.###.#..', '....###....', '....#.#....', '...##.##...']
+counters.PICTURES['lawman'] = [
+    '...#####...', '.#########.', '....###....', '...##+##...',
+    '..#.###.#..', '....###....', '....#.#....', '...##.##...']
+counters.PICTURES['pod'] = [
+    '....###....', '..##+++##..', '.##+###+##.', '.#########.',
+    '##.#####.##', '.#########.', '..#######..', '#..#.#.#..#']
+
+
+def _picture_symbol(name):
+    def draw(p, x, y, w, h, c):
+        counters.picture(p, name, x, y, w, h, c, c)
+    grognard.symbol(name)(draw)
+
+
+for _n in ('person', 'lawman', 'pod'):
+    _picture_symbol(_n)
+
+UNITS = []              # everyone is dealt out by SETUP (spawned, so a
+                        # change of heart is saved with the game)
+
+
+# ---------------------------------------------------- who is what
+
+def state(e, u):
+    """A resident's state: t taken (the Quiet's secret), x exposed, sk
+    skeptical, w wary, cap a captive."""
+    return e.flags.setdefault('r', {}).setdefault(u.id, {})
+
+
+def is_pod(u):
+    return u.kind == 'pod'
+
+
+def residents(e, side=None):
+    return [u for u in e.alive(side) if not is_pod(u)]
+
+
+def taken(e, u):
+    return u.side == 'quiet' and not is_pod(u) and bool(state(e, u).get(
+        't'))
+
+
+def free(e, u):
+    return u.side == 'quiet' and not is_pod(u) and not state(e, u).get('t')
+
+
+def exposed(e, u):
+    return u.side == 'quiet' and (is_pod(u) or bool(state(e, u).get('x')))
+
+
+def captive(e, u):
+    return u.side == 'quiet' and bool(state(e, u).get('cap'))
+
+
+def wary(e, u):
+    return bool(state(e, u).get('w'))
+
+
+def skeptic(e, u):
+    return bool(state(e, u).get('sk'))
+
+
+def inf(u):
+    return u.spec.get('inf', 0)
+
+
+def refresh(e, u):
+    """What the counter and the info panel show of a resident: only
+    what the whole town can see."""
+    if is_pod(u):
+        return
+    st = state(e, u)
+    job = u.spec.get('job', '')
+    if u.side == 'town':
+        col, what = None, '%s. With the town' % job
+    elif st.get('cap'):
+        col, what = CAPTIVE, 'Taken. Tied up, a prisoner'
+    elif st.get('x'):
+        col, what = None, 'Taken! One of the Quiet'
+    elif st.get('w'):
+        col, what = WARY, '%s. Wary: saw something' % job
+    elif st.get('sk'):
+        col, what = SKEPTIC, '%s. Skeptical' % job
+    else:
+        col, what = PLAIN, job
+    if col:
+        u.spec['colour'] = col
+    else:
+        u.spec.pop('colour', None)
+    u.spec['formation'] = u.formation = what
+    e.changed()
+
+
+def set_side(e, u, side):
+    u.spec['side'] = u.side = side
+    refresh(e, u)
+
+
+def expose(e, u, why):
+    if u.side != 'quiet' or state(e, u).get('x'):
+        return
+    state(e, u)['x'] = 1
+    refresh(e, u)
+    e.say('%s %s' % (u.long, why))
+    e.events.append(('popup', u.hex, 'one of them!', '#a0ff60'))
+
+
+def movers(e):
+    """The residents the Quiet have moved (or held) this turn."""
+    return [u for u in residents(e, 'quiet') if u.moved]
+
+
+def town_strength(e):
+    return sum(inf(u) for u in residents(e, 'town'))
+
+
+def quiet_strength(e):
+    return sum(inf(u) for u in residents(e, 'quiet')
+               if taken(e, u) and not captive(e, u))
+
+
+# --------------------------------------------------------------- rules
+
+def SPOT(e, spotter, unit, spot):
+    return 99                   # it's a small town: everyone is seen
+
+
+def ROOM(e, h, unit):
+    """Residents not with the town keep a hex each (the Pod is under
+    the floor)."""
+    if unit.side != 'quiet' or is_pod(unit):
+        return True
+    return not any(x for x in e.at(h, 'quiet')
+                   if x is not unit and not is_pod(x))
+
+
+def ENTER_COST(e, unit, a, b, c):
+    if getattr(unit, 'side', None) != 'quiet' or e.side != 'quiet':
+        return c
+    if is_pod(unit) or captive(e, unit) or wary(e, unit):
+        return None             # tied up, or won't be steered
+    if not unit.moved and len(movers(e)) >= MOVERS:
+        return None
+    return c
+
+
+def CAN_ATTACK(e, u):
+    if u.side == 'quiet':
+        return taken(e, u) and not captive(e, u) and \
+            u.id not in e.flags.get('took', []) and \
+            u.id not in e.flags.get('new', [])
+    return True
+
+
+def CAN_TARGET(e, h):
+    """The Quiet may fall on anyone with the town; the town won't lay a
+    hand on a neighbour on a hunch, only on those who've shown what
+    they are, and on the Pod."""
+    if e.side == 'quiet':
+        return bool(e.at(h, 'town'))
+    return any(exposed(e, u) and not captive(e, u) for u in e.at(h, 'quiet'))
+
+
+# ------------------------------------------------------- talking
+
+def persuade_chance(e, p, t):
+    """The chance that persuader p wins t over (or, if t is taken, sees
+    through it)."""
+    c = 0.30 + (inf(p) - inf(t)) * 0.02
+    if wary(e, t):
+        c += 0.2
+    if skeptic(e, t):
+        c -= 0.15
+    c += 0.05 * min(4, e.flags.get('evidence', 0))
+    return max(0.05, min(0.9, c))
+
+
+def takeover_chance(e, taker, victim):
+    return max(0.3, min(0.85, 0.85 - inf(victim) * 0.025))
+
+
+def treat_chance(e, u):
+    """The chance a treatment frees a captive: 4+ on a die, +1 for the
+    doctor; a 1 (unmodified) kills."""
+    return (3 + (1 if u.id == DOCTOR else 0)) / 6.0
+
+
+def witnesses(e, taker, victim, th=None):
+    """[(unit, chance)] of those who might see a take-over: the town's
+    people and the free townsfolk nearby.  Indoors only those next to
+    the victim; out of doors up to 3 hexes; half as often at night.
+    (th: where the taker would be, for the computer's planning.)"""
+    vh, th = victim.hex, th or taker.hex
+    inside = indoors(e, vh)
+    out = []
+    for w in e.alive():
+        if w is taker or w is victim or is_pod(w) or w.hex == th:
+            continue
+        if w.side == 'quiet' and (taken(e, w) or captive(e, w)):
+            continue
+        d = min(distance(w.hex, vh), distance(w.hex, th))
+        if inside:
+            c = 0.6 if d <= 1 else 0.0
+        else:
+            c = {0: 0.9, 1: 0.8, 2: 0.5, 3: 0.2}.get(d, 0.0)
+            if d > 1 and indoors(e, w.hex):
+                c = 0.0
+        if night(e):
+            c *= 0.5
+        if c > 0:
+            out.append((w, c))
+    return out
+
+
+def adjacent(e, u, side):
+    return [x for n in neighbours(u.hex) for x in e.at(n, side)]
+
+
+def can_act(e, u):
+    return e.phase == 'move' and not u.attacked and u.alive
+
+
+def ACTIONS(e, u):
+    if e.phase != 'move' or is_pod(u):
+        return []
+    out = []
+    if u.side == 'town':
+        why = None if can_act(e, u) else 'has done its talking'
+        for x in adjacent(e, u, 'quiet'):
+            if is_pod(x):
+                continue
+            if captive(e, x):
+                w = why or ('seen to this turn' if x.id in e.flags.get(
+                    'worked', []) else None)
+                out.append(('Ask %s' % x.name, 'q:' + x.id, w))
+                out.append(('Treat %s' % x.name, 'c:' + x.id, w))
+            elif not exposed(e, x):
+                out.append(('%s %d%%' % (
+                    x.name, round(100 * persuade_chance(e, u, x))),
+                    'p:' + x.id, why))
+        return out
+    if captive(e, u) or wary(e, u):
+        return []
+    if taken(e, u):
+        why = None if can_act(e, u) and u.id not in e.flags.get(
+            'took', []) else 'has done enough this turn'
+        if u.id in e.flags.get('new', []):
+            why = 'is still changing'
+        for x in adjacent(e, u, 'quiet'):
+            if free(e, x) and not wary(e, x) and not is_pod(x):
+                out.append(('%s %d%%' % (
+                    x.name, round(100 * takeover_chance(e, u, x))),
+                    't:' + x.id, why))
+    if not u.moved:
+        out.append(('Stay put', 'hold', None if len(movers(e)) < MOVERS
+                    else 'five have moved'))
+    return out
+
+
+def ACT(e, u, key):
+    if key == 'hold':
+        u.moved = True
+        u.mp = 0
+        return
+    kind, xid = key.split(':', 1)
+    x = e.units[xid]
+    if kind == 't':
+        takeover(e, u, x)
+    elif kind == 'p':
+        persuade(e, u, x)
+    elif kind == 'q':
+        question(e, u, x)
+    elif kind == 'c':
+        treat(e, u, x)
+
+
+def spent(u):
+    u.mp = 0
+    u.attacked = True
+
+
+def takeover(e, u, x):
+    # (nothing on the counters or the info panel shows it: only the
+    # Quiet's own lists)
+    e.flags.setdefault('took', []).append(u.id)
+    seen = [w for w, c in witnesses(e, u, x) if e.rng.random() < c]
+    if e.rng.random() < takeover_chance(e, u, x):
+        state(e, x)['t'] = 1
+        e.flags.setdefault('new', []).append(x.id)
+        e.say('%s takes %s at %s.' % (u.long, x.long, e.place(x.hex)),
+              'quiet')
+        ok = True
+    else:
+        e.say('%s fights %s off at %s, and is wary now.' % (
+            x.long, u.long, e.place(x.hex)), 'quiet')
+        seen.append(x)
+        ok = False
+    for w in seen:
+        if w.side == 'town':
+            expose(e, u, 'was seen attacking %s by %s!' % (x.long, w.long))
+            if ok:
+                expose(e, x, 'has been taken: %s saw it.' % w.long)
+            else:
+                state(e, x)['w'] = 1
+                refresh(e, x)
+        elif not taken(e, w) and not state(e, w).get('w'):
+            state(e, w)['w'] = 1
+            e.flags.setdefault('saw', {})[w.id] = u.id
+            refresh(e, w)
+            e.events.append(('popup', w.hex, 'wary', '#ffe080'))
+            e.say('%s looks frightened.' % w.long)
+
+
+def persuade(e, u, x):
+    spent(u)
+    c = persuade_chance(e, u, x)
+    roll = e.rng.random()
+    if taken(e, x):
+        if roll < c:
+            expose(e, x, 'gives itself away to %s!' % u.long)
+            e.events.append(('sound', 'boom'))
+        else:
+            fail(e, u, x)
+        return
+    if roll < c:
+        state(e, x).pop('sk', None)
+        state(e, x).pop('w', None)
+        set_side(e, x, 'town')
+        x.mp = 0
+        x.attacked = True
+        e.say('%s joins the town.' % x.long)
+        e.events.append(('popup', x.hex, 'with us', '#a0c0ff'))
+        e.events.append(('sound', 'turn'))
+        saw = e.flags.get('saw', {}).pop(x.id, None)
+        if saw and e.units[saw].alive and taken(e, e.units[saw]):
+            expose(e, e.units[saw], 'was seen taking someone, %s says.'
+                   % x.name.title())
+        search(e, x, [x.hex])
+    else:
+        fail(e, u, x)
+
+
+def fail(e, u, x):
+    state(e, x)['sk'] = 1
+    refresh(e, x)
+    e.say('%s won\'t hear %s out.' % (x.long, u.long))
+    e.events.append(('popup', x.hex, 'no', '#d0c0a0'))
+
+
+def question(e, u, x):
+    spent(u)
+    e.flags.setdefault('worked', []).append(x.id)
+    roll = e.rng.randint(1, 6)
+    if roll == 6 and not e.flags.get('found'):
+        e.say('%s, questioned by %s, gives up the hiding place.' % (
+            x.long, u.long))
+        reveal_pod(e)
+    elif roll >= 3:
+        left = [h for h in candidates_left(e) if h != hq(e)]
+        e.rng.shuffle(left)
+        gone = left[:3]
+        for h in gone:
+            clear(e, parse(h))
+        if gone:
+            e.say('%s lets slip that the Pod isn\'t at %s.' % (
+                x.long, ', '.join(e.place(parse(h)) for h in gone)))
+        else:
+            e.say('%s says nothing new.' % x.long)
+        check_last(e)
+    else:
+        e.say('%s only smiles at %s.' % (x.long, u.long))
+
+
+def treat(e, u, x):
+    spent(u)
+    e.flags.setdefault('worked', []).append(x.id)
+    roll = e.rng.randint(1, 6)
+    if roll == 1:
+        e.say('%s tries to cut the thing out of %s; it kills its host.' % (
+            u.long, x.long))
+        e.eliminate(x)
+        return
+    if roll + (1 if u.id == DOCTOR else 0) >= 4:
+        st = state(e, x)
+        for k in ('t', 'x', 'cap', 'sk'):
+            st.pop(k, None)
+        set_side(e, x, 'town')
+        x.mp = 0
+        x.attacked = True
+        e.flags['evidence'] = e.flags.get('evidence', 0) + 1
+        e.say('%s cuts the seed out of %s, who joins the town. The '
+              'evidence will help convince others.' % (u.long, x.long))
+        e.events.append(('popup', x.hex, 'freed!', '#a0c0ff'))
+    else:
+        e.say('%s can\'t get at the thing in %s.' % (u.long, x.long))
+
+
+# ----------------------------------------------------------- the Pod
+
+def hq(e):
+    return e.flags.get('hq')
+
+
+def candidates_left(e):
+    cl = e.flags.get('cleared', [])
+    return [h for h in CANDIDATES if h not in cl]
+
+
+def clear(e, h):
+    k = hid(h)
+    if k in CANDIDATES and k not in e.flags.setdefault('cleared', []):
+        e.flags['cleared'].append(k)
+
+
+def check_last(e):
+    """Only one place left it could be."""
+    left = candidates_left(e)
+    if len(left) == 1 and not e.flags.get('found'):
+        reveal_pod(e)
+
+
+def search(e, u, hexes):
+    """A town unit in a building the Pod might be in has a look round:
+    if it's there, the unit is thrown back out and the Pod is
+    revealed."""
+    if e.flags.get('found'):
+        return
+    for h in hexes:
+        k = hid(h)
+        if k not in candidates_left(e):
+            continue
+        if k == hq(e):
+            if u.hex == h:
+                out = e.retreat_hex(u, h, [h])
+                if out is None:
+                    e.say('%s finds the Pod and doesn\'t come back.' %
+                          u.long)
+                    e.eliminate(u)
+                else:
+                    u.hex = out
+                    u.mp = 0
+                    e.changed()
+            e.say('%s finds something in the cellar of %s!' % (
+                u.long, e.place(h)))
+            reveal_pod(e)
+            return
+        clear(e, h)
+        e.events.append(('popup', h, 'nothing', '#d0d0d0'))
+    check_last(e)
+
+
+def reveal_pod(e):
+    if e.flags.get('found'):
+        return
+    e.flags['found'] = True
+    h = parse(hq(e))
+    pod = e.units['pod']
+    pod.status = 'map'
+    pod.hex = h
+    e.changed()
+    e.say('The Mother Pod is in %s!' % e.place(h))
+    e.events.append(('popup', h, 'THE POD', '#a0ff60'))
+    e.events.append(('sound', 'boom'))
+
+
+def ON_MOVE(e, u, path):
+    if u.side == 'town':
+        search(e, u, path[1:])
+    elif e.side == 'quiet' and u.id not in e.flags.setdefault(
+            'steered', []):
+        e.flags['steered'].append(u.id)     # what the town saw move
+
+
+# --------------------------------------------------------- the turns
+
+def SETUP(e):
+    """Everyone in town at their work, two of them already taken, and
+    the Pod hidden in one of ten buildings."""
+    where = {n: parse(h) for h, n in LABELS.items()}
+    used = set()
+    for pid, name, long, job, i, c, m, at in PEOPLE:
+        side = 'town' if pid in TOWN_START else 'quiet'
+        h = where[at]
+        if side == 'quiet':
+            spots = [h] + [n for n in within(h, 2) if n != h]
+            h = next(x for x in spots if e.board.on_map(x) and
+                     not e.board.terrain(x).get('impassable') and
+                     x not in used)
+            used.add(h)
+        e.spawn(dict(
+            id=pid, name=name, long=long, job=job, inf=i, side=side,
+            type='folk', a=c, d=c, m=m, steps=1, hex=hid(h), size='',
+            symbol='lawman' if pid in LAWMEN else 'person',
+            formation=job))
+    pod = e.spawn(dict(id='pod', name='POD', long='The Mother Pod',
+                       side='quiet', type='pod', a=0, d=POD,
+                       rd=POD // 2 + 1, m=0, steps=2, size='',
+                       hex=CANDIDATES[0],
+                       formation='The thing that came down'))
+    pod.status = 'gone'
+    pod.hex = None
+    e.flags['hq'] = e.rng.choice(CANDIDATES)
+    others = [u for u in residents(e, 'quiet') if inf(u) <= 12]
+    for u in e.rng.sample(others, START_TAKEN):
+        state(e, u)['t'] = 1
+    for u in residents(e):
+        refresh(e, u)
+
+
+def revive(e):
+    """The beaten come back: the town's tied up, the Quiet's dragged
+    off to be changed."""
+    for uid, h, kind in e.flags.pop('pending', []):
+        u = e.units[uid]
+        h = parse(h)
+        spots = [h] + [n for n in neighbours(h)]
+        side = 'quiet'
+        spot = next((x for x in spots if e.board.on_map(x) and
+                     not e.board.terrain(x).get('impassable') and
+                     not any(y.side == 'town' for y in e.at(x)) and
+                     not any(not is_pod(y) for y in e.at(x, 'quiet'))),
+                    None)
+        if spot is None:
+            e.say('%s is never seen again.' % u.long)
+            continue
+        st = state(e, u)
+        st.pop('w', None)
+        st.pop('sk', None)
+        st['t'] = st['x'] = 1
+        if kind == 'captive':
+            st['cap'] = 1
+            st.pop('fresh', None)
+        u.status = 'map'
+        u.hex = spot
+        u.steps = u.max_steps
+        u.spec['side'] = u.side = side
+        u.mp = 0
+        u.attacked = True
+        refresh(e, u)
+        if kind == 'captive':
+            e.say('%s is tied up at %s.' % (u.long, e.place(spot)))
+        else:
+            e.say('%s was dragged off, and comes back one of the Quiet.' %
+                  u.long)
+
+
+def wander(e):
+    """Everyone the Quiet didn't move this turn goes about their
+    business."""
+    goals = e.flags.setdefault('goal', {})
+    places = [parse(h) for _, h, _ in BUILDINGS] + \
+        [parse('0701'), parse('1210'), parse('2306')]
+    took = e.flags.get('took', [])
+    folk = [u for u in residents(e, 'quiet')
+            if not u.moved and u.id not in took and
+            not exposed(e, u) and not captive(e, u)]
+    e.rng.shuffle(folk)
+    for u in folk:
+        if e.rng.random() > WANDER:
+            continue
+        g = goals.get(u.id)
+        if g is None or parse(g) == u.hex or e.rng.random() < 0.2:
+            g = hid(e.rng.choice(places))
+            goals[u.id] = g
+        g = parse(g)
+        reach = e.reachable(u, mp=u.max_mp)
+        if not reach:
+            continue
+        best = min(reach, key=lambda h: (distance(h, g),
+                                         e.rng.random()))
+        if distance(best, g) >= distance(u.hex, g):
+            continue
+        path = e.path(u, best, reach)
+        u.hex = best
+        e.changed()
+        e.events.append(('move', u.id, path))
+
+
+def ON_TURN(e, side):
+    revive(e)
+    if side == 'quiet':
+        e.flags['took'] = []
+        e.flags['new'] = []
+        e.flags['steered'] = []
+        if e.turn == 1:
+            e.say('The Pod is hidden in %s.' % e.place(parse(hq(e))),
+                  'quiet')
+            names = [u.long for u in residents(e, 'quiet') if taken(e, u)]
+            e.say('%s are already yours.' % ' and '.join(names), 'quiet')
+            e.say('Saturday morning in Juniper Falls. The Sheriff has '
+                  'heard some odd things this week.')
+        if night(e) and not night(e, e.turn - 1 if e.turn > 1 else 1):
+            e.say('Night falls. Fewer eyes are about.')
+        return
+    # the town's turn: those who fought have shown what they are
+    took = e.flags.get('took', [])
+    for u in residents(e, 'quiet'):
+        if u.attacked and u.id not in took and taken(e, u) and \
+                u.id not in e.flags.get('new', []):
+            expose(e, u, 'turned on the town!')
+    wander(e)
+    e.flags['worked'] = []
+
+
+def ON_ELIMINATE(e, u, where):
+    if is_pod(u):
+        e.finish('town', 'The Mother Pod is dead, and the Quiet die with '
+                 'it. Juniper Falls is saved. (Town %d, Quiet %d.)' % (
+                     town_strength(e), quiet_strength(e)))
+        return
+    if where is None:
+        return
+    pend = e.flags.setdefault('pending', [])
+    if u.side == 'quiet':
+        if free(e, u):
+            e.flags['penalty'] = e.flags.get('penalty', 0) + inf(u)
+            e.say('%s, who was only ever themselves, is badly hurt. The '
+                  'town will not forget it.' % u.long)
+        elif captive(e, u):
+            e.say('%s dies.' % u.long)
+        elif e.rng.random() < CAPTURE:
+            pend.append([u.id, hid(where), 'captive'])
+        else:
+            e.say('%s dies, and something dies with them.' % u.long)
+    elif e.rng.random() < DRAGGED:
+        pend.append([u.id, hid(where), 'taken'])
+    else:
+        e.say('%s is dead.' % u.long)
+
+
+def ON_END_TURN(e):
+    for u in residents(e, 'quiet'):
+        if captive(e, u) and not adjacent(e, u, 'town'):
+            state(e, u).pop('cap', None)
+            refresh(e, u)
+            e.say('%s works free of the ropes, unwatched.' % u.long)
+    if not residents(e, 'town'):
+        e.finish('quiet', 'There is no one left to stand up to the '
+                 'Quiet. Juniper Falls is theirs.')
+    elif e.turn == TURNS - 1:
+        e.say('The last night. By morning it will be decided.')
+
+
+def standing(e):
+    """The influence of everyone still in town (captives too)."""
+    return sum(inf(u) for u in residents(e))
+
+
+def needed(e):
+    """What the town must hold at the end: half the town's standing."""
+    return (standing(e) + 1) // 2
+
+
+def VICTORY(e):
+    """At dawn on Monday the town holds out if its people have at least
+    half the standing (influence) of everyone left in Juniper Falls:
+    the free and the captive count against it, as do the Quiet."""
+    t = town_strength(e) - e.flags.get('penalty', 0)
+    q = quiet_strength(e)
+    score = 'The town has %d influence of %d (it needed %d); the Quiet ' \
+        'have %d.' % (t, standing(e), needed(e), q)
+    if t >= needed(e):
+        return 'town', ('Monday morning, and Juniper Falls is still '
+                        'itself. %s' % score)
+    return 'quiet', ('Monday morning, and Juniper Falls has gone quiet. '
+                     '%s' % score)
+
+
+HIDDEN_SCORE = True
+
+
+def SCORE(e, side):
+    return town_strength(e) if side == 'town' else quiet_strength(e)
+
+
+# ------------------------------------------------------- the computer
+
+def risk(ws, side):
+    """The chance one of the witnesses of side (town, or 'free') sees
+    it."""
+    miss = 1.0
+    for w, c in ws:
+        if (w.side == 'town') == (side == 'town'):
+            miss *= 1 - c
+    return 1 - miss
+
+
+class Neighbours(ai.AI):
+    """Both sides' computer player.  The Quiet's knows everything; it
+    takes people where few can see, keeps a guard on the Pod when the
+    town comes near, falls on lone townsmen with the ones already
+    exposed, and spends its spare moves on decoys.  The town's sees
+    only what the town can: it grows suspicious of those the Quiet
+    steered and of those who never leave a building, talks to whoever
+    is worth it, fights the exposed, works its captives and searches
+    the buildings."""
+
+    def begin(self):
+        e = self.e
+        self.look()
+        self.done = set()
+        self.stage = {}
+        self.fields = {}
+        if self.side == 'town' and e.phase == 'move':
+            self.update_suspicion()
+
+    def next_action(self):
+        e = self.e
+        if e.over or e.side != self.side:
+            return ('end',)
+        key = (e.turn, e.side, e.phase)
+        if key != self.key:
+            self.key = key
+            self.begin()
+        if e.moving:
+            return self.town_move() if self.side == 'town' else \
+                self.quiet_move()
+        return self.fight()
+
+    def choose_advance(self, result):
+        return []
+
+    # ------------------------------------------------- the town's view
+
+    def update_suspicion(self):
+        e = self.e
+        sus = e.flags.setdefault('sus', {})
+        last = e.flags.setdefault('seen_at', {})
+        prior = 0.06 + 0.03 * e.turn
+        for x in residents(e, 'quiet'):
+            if exposed(e, x):
+                continue
+            if wary(e, x):
+                sus[x.id] = 0.0
+                continue
+            s = max(sus.get(x.id, prior), prior)
+            if x.id in e.flags.get('steered', []):
+                s += 0.18               # it moved in the Quiet's turn
+            if last.get(x.id) == hid(x.hex) and \
+                    hid(x.hex) in CANDIDATES:
+                s += 0.12               # never leaves the place
+            sus[x.id] = min(0.9, s)
+            last[x.id] = hid(x.hex)
+
+    def suspicion(self, x):
+        return self.e.flags.get('sus', {}).get(x.id, 0.1)
+
+    def talk_value(self, u, x):
+        e = self.e
+        p = persuade_chance(e, u, x)
+        s = self.suspicion(x)
+        v = (1 - s) * inf(x) + s * 16
+        if wary(e, x):
+            v = inf(x) + 3
+        return p * v
+
+    def town_acts(self, u, h):
+        """The best thing u could do from h: (value, key)."""
+        e = self.e
+        best = (0.0, None)
+        if u.attacked:
+            return best
+        worked = e.flags.get('worked', [])
+        left = len(candidates_left(e))
+        for n in neighbours(h):
+            for x in e.at(n, 'quiet'):
+                if is_pod(x):
+                    continue
+                if captive(e, x):
+                    if x.id in worked:
+                        continue
+                    if not e.flags.get('found') and left > 1:
+                        best = max(best, (7.0 + 3.0 / left, 'q:' + x.id))
+                    tv = treat_chance(e, u) * (inf(x) + 6) - inf(x) / 6
+                    best = max(best, (tv, 'c:' + x.id))
+                elif not exposed(e, x):
+                    best = max(best, (self.talk_value(u, x), 'p:' + x.id))
+        return best
+
+    def town_score(self, u, h):
+        e = self.e
+        s = self.town_acts(u, h)[0]
+        found = e.flags.get('found')
+        left = candidates_left(e)
+        if not found and hid(h) in left:
+            s += 3 + 6.0 / len(left)
+        if found:
+            pod = e.units['pod']
+            if pod.alive and u.attack >= 2:
+                d = distance(h, pod.hex)
+                s += max(0, 30 - 3 * d) + (8 if d == 1 else 0)
+        elif left:
+            d = min(distance(h, parse(k)) for k in left)
+            s += 2.5 / (1 + d)
+        mine = sum(x.attack for x in e.at(h, 'town') if x is not u) + \
+            u.attack
+        danger = 0
+        for x in residents(e, 'quiet'):
+            if not exposed(e, x) or captive(e, x):
+                continue
+            d = distance(h, x.hex)
+            if d == 1:
+                s += 2.5
+            if d <= 2:
+                danger += x.attack
+        if danger > mine:
+            s -= (danger - mine) * 1.2
+        for n in neighbours(h):
+            for x in e.at(n, 'quiet'):
+                if captive(e, x):
+                    others = [y for y in adjacent(e, x, 'town')
+                              if y is not u]
+                    s += 1.0 if others else 6.0
+        if any(distance(h, x.hex) <= 1 for x in e.alive('town')
+               if x is not u):
+            s += 1.0
+        # drawn toward the people worth talking to
+        if not u.attacked:
+            far = [self.talk_value(u, x) / (2 + distance(h, x.hex))
+                   for x in residents(e, 'quiet')
+                   if not exposed(e, x) and distance(h, x.hex) <= 8]
+            if far:
+                s += max(far) * 0.6
+        if h == u.hex:
+            s += 0.2
+        return s
+
+    def town_move(self):
+        e = self.e
+        units = sorted(residents(e, 'town'), key=lambda u: (
+            -inf(u), u.id))
+        for u in units:
+            if u.id in self.done:
+                continue
+            if self.stage.get(u.id) is None and u.mp > 0:
+                self.stage[u.id] = 'moved'
+                reach = e.reachable(u)
+                here = self.town_score(u, u.hex)
+                best = (here, u.hex)
+                for h in reach:
+                    v = self.town_score(u, h) + self.rng.uniform(0, 0.3)
+                    if v > best[0]:
+                        best = (v, h)
+                if best[1] != u.hex:
+                    return ('move', u.id, best[1])
+            self.done.add(u.id)
+            v, key = self.town_acts(u, u.hex)
+            if key and v >= 1.2:
+                return ('act', u.id, key)
+        return ('end',)
+
+    # ------------------------------------------------- the Quiet's view
+
+    def tk_value(self, u, x, th=None):
+        e = self.e
+        c = takeover_chance(e, u, x)
+        ws = witnesses(e, u, x, th)
+        rt, rf = risk(ws, 'town'), risk(ws, 'free')
+        return c * (inf(x) + 5) - rt * (inf(u) + c * inf(x) + 8) - \
+            rf * 2.5 - (1 - c) * 2.5
+
+    def free_near(self, h, u):
+        e = self.e
+        out = []
+        for n in neighbours(h):
+            for x in e.at(n, 'quiet'):
+                if x is not u and free(e, x) and not wary(e, x) and \
+                        not is_pod(x):
+                    out.append(x)
+        return out
+
+    def town_near(self, h, r):
+        return [x for x in self.e.alive('town') if distance(h, x.hex) <= r]
+
+    def hunter_score(self, u, h):
+        e = self.e
+        s = 0.0
+        if u.id not in e.flags.get('new', []):
+            vs = [self.tk_value(u, x, h) for x in self.free_near(h, u)]
+            if vs:
+                s += max(0, max(vs))
+        for t in self.town_near(h, 3):
+            d = distance(h, t.hex)
+            s -= persuade_chance(e, t, u) * (inf(u) * 0.6 + 5) * (
+                1.0 if d == 1 else 0.35)
+        q = parse(hq(e))
+        if not e.flags.get('found') and self.town_near(q, 6):
+            guards = [x for x in e.at(q, 'quiet') if not is_pod(x)
+                      and x is not u]
+            if h == q and not guards:
+                s += 9
+        # drift toward the free townsfolk
+        far = [inf(x) for x in residents(e, 'quiet')
+               if free(e, x) and not wary(e, x) and
+               2 <= distance(h, x.hex) <= 6]
+        s += min(4, len(far) * 0.3)
+        return s
+
+    def fighter_score(self, u, h):
+        e = self.e
+        s = 0.0
+        ours = [x for x in residents(e, 'quiet') if taken(e, x) and
+                not captive(e, x) and x is not u]
+        for t in self.town_near(h, 1):
+            help_ = sum(x.attack for x in ours
+                        if distance(x.hex, t.hex) == 1) + u.attack
+            if help_ >= t.defense * 1.5:
+                s += 3 + inf(t) * 0.2
+            for c in residents(e, 'quiet'):
+                if captive(e, c) and distance(c.hex, t.hex) == 1:
+                    s += 3
+        danger = sum(t.attack for t in self.town_near(h, 2))
+        s -= max(0, danger - u.defense * 2) * 0.8
+        lone = [t for t in e.alive('town')
+                if not any(distance(t.hex, y.hex) <= 1
+                           for y in e.alive('town') if y is not t)]
+        if lone:
+            d = min(distance(h, t.hex) for t in lone)
+            s += 3.0 / (1 + d)
+        return s
+
+    def quiet_move(self):
+        e = self.e
+        took = e.flags.get('took', [])
+        new = e.flags.get('new', [])
+        # take people over where it's safe enough
+        best = None
+        for u in residents(e, 'quiet'):
+            if not taken(e, u) or captive(e, u) or u.attacked or \
+                    u.id in took or u.id in new:
+                continue
+            for x in self.free_near(u.hex, u):
+                v = self.tk_value(u, x)
+                if v > 0.8 and (best is None or v > best[0]):
+                    best = (v, u, x)
+        if best:
+            return ('act', best[1].id, 't:' + best[2].id)
+        if len(movers(e)) >= MOVERS:
+            return ('end',)
+        # the most worthwhile move of anyone the Quiet steer
+        q = parse(hq(e))
+        cand = None
+        for u in residents(e, 'quiet'):
+            if u.moved or u.id in self.done or captive(e, u) or \
+                    wary(e, u) or u.id in new or u.id in took:
+                continue
+            if not taken(e, u):
+                continue
+            fn = self.fighter_score if exposed(e, u) else self.hunter_score
+            here = fn(u, u.hex)
+            if u.hex == q and not exposed(e, u) and \
+                    not e.flags.get('found') and self.town_near(q, 6):
+                if cand is None or 5 > cand[0]:
+                    cand = (5, u, 'hold')
+                continue
+            for h in e.reachable(u):
+                v = fn(u, h) - here + self.rng.uniform(0, 0.2)
+                if v > 0.5 and (cand is None or v > cand[0]):
+                    cand = (v, u, h)
+        if cand:
+            v, u, h = cand
+            self.done.add(u.id)
+            if h == 'hold':
+                return ('act', u.id, 'hold')
+            return ('move', u.id, h)
+        # decoys: a free neighbour or two walks over to the town's people
+        if self.stage.get('decoys', 0) < 3:
+            self.stage['decoys'] = self.stage.get('decoys', 0) + 1
+            folk = [u for u in residents(e, 'quiet')
+                    if free(e, u) and not wary(e, u) and not u.moved and
+                    u.id not in self.done and self.town_near(u.hex, 5)]
+            if folk:
+                u = self.rng.choice(folk)
+                self.done.add(u.id)
+                reach = list(e.reachable(u))
+                if reach:
+                    return ('move', u.id, self.rng.choice(reach))
+        return ('end',)
+
+    # ------------------------------------------------------- fighting
+
+    def fight(self):
+        e = self.e
+        best = None
+        for target in e.targets():
+            att = sorted(e.attackers_for(target), key=lambda x: -x.attack)
+            options = [att]
+            if self.side == 'quiet':
+                shown = [x for x in att if exposed(e, x)]
+                if shown and len(shown) < len(att):
+                    options.append(shown)
+            for a in options:
+                if not a:
+                    continue
+                v = self.attack_value(target, a)
+                if v is not None and (best is None or v > best[0]):
+                    best = (v, target, a)
+        if best and best[0] > 0:
+            _, target, a = best
+            return ('attack', target, [x.id for x in a], [])
+        return ('end',)
+
+    def attack_value(self, target, att):
+        e = self.e
+        o = e.odds(target, att)
+        if o['final'] < 0:
+            return None
+        dfn = [x for x in e.at(target) if x.side != self.side]
+        pod = [x for x in dfn if is_pod(x)]
+        if pod:
+            # two hits to kill it: wait for the odds, unless time's up
+            if o['final'] < 1 and e.turn < TURNS:
+                return None
+            win = 60.0 / pod[0].steps
+        elif self.side == 'town':
+            win = max(inf(x) for x in dfn) * 0.8 + 6
+        else:
+            win = max(inf(x) for x in dfn) * (1 + DRAGGED) + 5
+        lose = sum(inf(x) for x in att) / len(att) * 0.6 + 4
+        if self.side == 'quiet':
+            lose += 2
+        total = 0.0
+        for r in e.outcomes(o['final']):
+            if r['d'] or r['de']:
+                total += win
+            elif r['retreat']:
+                total += 1.0
+            if r['a'] or r['ae']:
+                total -= lose
+        v = total / len(e.outcomes(o['final']))
+        if self.side == 'quiet':
+            v -= sum(inf(x) * 0.5 + 3 for x in att if not exposed(e, x))
+        return v
+
+
+AI_CLASS = Neighbours
+
+
+# --------------------------------------------------------- the screen
+
+def DRAW_MAP(g, s):
+    """The town sees which buildings it has searched (crossed off);
+    the Quiet see their own (ringed) and where the Pod is."""
+    e = g.e
+    v = g.view
+    viewer = g.viewer()
+    shown = set(v.visible_hexes())
+    cl = e.flags.get('cleared', [])
+    x0c, y0c, x1c, y1c = v.clip()
+    s.set_clip(x0c, y0c, x1c - x0c, y1c - y0c)
+    r = max(3, v.geo.dy // 5)
+    for k in CANDIDATES:
+        h = parse(k)
+        if h not in shown:
+            continue
+        sx, sy = v.to_screen(h)
+        x, y = int(sx + v.geo.dx * 0.3), int(sy - v.geo.dy * 0.3)
+        if k in cl:
+            col = rgb('#c03020')
+            s.line(x - r, y - r, x + r, y + r, col)
+            s.line(x - r, y + r, x + r, y - r, col)
+        elif viewer != 'town' and k == hq(e) and not e.flags.get('found'):
+            s.rect(x - r, y - r, 2 * r, 2 * r, rgb('#203010'))
+            s.rect(x - r + 1, y - r + 1, 2 * r - 2, 2 * r - 2,
+                   rgb('#90e050'))
+        else:
+            s.rect(x - 1, y - r, 3, 2 * r - 3, rgb('#ffe060'))
+            s.rect(x - 1, y + r - 2, 3, 2, rgb('#ffe060'))
+    s.set_clip()
+    if viewer == 'town':
+        return
+    for u in residents(e, 'quiet'):
+        if taken(e, u) and not exposed(e, u) and u.hex in shown:
+            v.outline(s, u.hex, rgb('#90ff40'), 2)
+
+
+@grognard.widget('census')
+class Census(grognard.Widget):
+    """Who is with the town, what's known, and (for the Quiet) who is
+    theirs."""
+
+    def height(self, g, w):
+        return 14 + 11 * 7
+
+    def draw(self, g, s, r):
+        from grognard.widgets import panel, ch
+        x, y, w, h = r
+        panel(g, s, r, 'Census')
+        e = g.e
+        viewer = g.viewer()
+        yy = y + 13
+        rows = [('#3a5ea8', 'Town', str(town_strength(e) -
+                                         e.flags.get('penalty', 0))),
+                ('#3a5ea8', 'Need', str(needed(e)))]
+        if viewer != 'town':
+            rows.append(('#7aa848', 'Quiet', str(quiet_strength(e))))
+        rows.append(('#7aa848', 'Shown', str(len(
+            [u for u in residents(e, 'quiet') if exposed(e, u) and
+             not captive(e, u)]))))
+        rows.append((CAPTIVE, 'Tied', str(len(
+            [u for u in residents(e, 'quiet') if captive(e, u)]))))
+        rows.append((WARY, 'Wary', str(len(
+            [u for u in residents(e, 'quiet') if wary(e, u)]))))
+        if e.flags.get('found'):
+            rows.append(('#a0ff60', 'Pod', 'found'))
+        else:
+            rows.append(('#ffe060', 'Pod', '%d/%d' % (
+                len(CANDIDATES) - len(candidates_left(e)),
+                len(CANDIDATES))))
+        for col, label, val in rows:
+            s.rect(x + 5, yy + 1, 7, 7, rgb(col))
+            s.frame(x + 5, yy + 1, 7, 7, (0, 0, 0))
+            s.text(x + 15, yy, label, ch(g, 'text'))
+            s.text(x + w - 5, yy, val, ch(g, 'accent'), align='right')
+            yy += 11
+
+    def tap(self, g, x, y, r):
+        return True
+
+
+@grognard.widget('neighbours')
+class Orders(widgets.Orders):
+    """The orders, with room for a neighbour's name on each button."""
+
+    def width(self, g, h):
+        return 236
+
+
+PANELS = dict(
+    right=['date', 'census', 'phase', 'minimap', 'scroll'],
+    bottom=['unit', 'neighbours', 'log'],
+)
+CHROME = dict(bg='#141418', panel='#24242c', light='#6a6a80',
+              dark='#04040a', accent='#b8e070', button='#3a3a4a',
+              button_hi='#8a8aa4', button_lo='#141418', red='#c03020')
+
+HELP = [
+    "THE TOWN. Every resident not with the town is drawn in plain "
+    "colours, and moves for the Quiet: the town can't tell the taken "
+    "from the rest. The Quiet move (or hold with Stay put) up to five "
+    "of them a turn; everyone else then wanders about their business. "
+    "Pale yellow counters are wary (they saw something), grey ones "
+    "skeptical, green ones exposed, dark green ones captives.",
+
+    "TAKING PEOPLE. A taken resident next to a free one can Take them "
+    "(Orders, in the movement phase), once a turn: the harder, the "
+    "more influence they have (the first number on the counter). The "
+    "town's people within 3 hexes (only next door indoors, half as "
+    "often at night) may see it and expose both; free townsfolk who "
+    "see it turn wary, and so does a victim who fights the Quiet off. "
+    "The Quiet can't move the wary or take them over.",
+
+    "TALKING. A town unit next to a resident can Talk to them (Orders): "
+    "the chance depends on the two influences, better if they're wary, "
+    "worse if they're skeptical, and better with every captive freed. "
+    "A free resident who's won over joins the town; one who isn't turns "
+    "skeptical. A taken one, talked to, may give itself away; if not, "
+    "it turns skeptical just the same. Talking ends a unit's turn.",
+
+    "FIGHTING. The town fights only the exposed and the Pod; the Quiet "
+    "may fall on anyone with the town, but a taken resident who fights "
+    "is exposed. A beaten Quiet is usually taken alive and tied up; "
+    "a beaten townsman may be dragged off and come back one of them. "
+    "A captive with no one of the town beside it at the end of a turn "
+    "works free.",
+
+    "CAPTIVES AND THE POD. Next to a captive, a town unit can Ask "
+    "(which may rule out buildings, or give up the Pod's) or Treat (the "
+    "doctor is better at it: freed, the captive joins the town). The "
+    "Pod is hidden in one of the ten buildings marked with a "
+    "!; a town unit that walks in searches it (a red cross: not "
+    "here). Kill the Pod and the town wins.",
+
+    "WINNING. At dawn on Monday, after turn 12, the town wins if its "
+    "people hold at least half the influence of everyone left in town "
+    "(the Census shows what it needs): the Quiet, the free and the "
+    "captives all count against it, and harming a free resident costs "
+    "it their influence. If the town has no one left, the Quiet win at "
+    "once.",
+]
+
+ICON = 'juniper'
+
+
+@grognard.icon('juniper')
+def draw_icon(p, n):
+    """A church steeple against a night sky, and a green glow."""
+    p.fill('#141830')
+    p.disc(n * 0.72, n * 0.62, n * 0.3, '#2a4a20')
+    p.disc(n * 0.72, n * 0.62, n * 0.2, '#5a9a30')
+    p.disc(n * 0.72, n * 0.62, n * 0.1, '#b0f060')
+    p.rect(0, n * 0.8, n, n * 0.2, '#0a0c14')
+    p.rect(n * 0.2, n * 0.42, n * 0.22, n * 0.42, '#0a0c14')
+    p.line(n * 0.31, n * 0.12, n * 0.18, n * 0.44, '#0a0c14',
+           max(1, n // 14))
+    p.line(n * 0.31, n * 0.12, n * 0.44, n * 0.44, '#0a0c14',
+           max(1, n // 14))
+    p.rect(n * 0.29, n * 0.05, n * 0.04, n * 0.12, '#0a0c14')
+    p.rect(n * 0.27, n * 0.52, n * 0.08, n * 0.1, '#f0d060')
+
+
+if __name__ == '__main__':
+    grognard.run(sys.modules[__name__])

@@ -17,7 +17,7 @@ exception is text: the window draws it over the picture in a real font,
 so it stays smooth however big the window is (View, Text: pixels brings
 back the bitmap font).
 
-There are thirty-three games so far, in four kinds.
+There are thirty-four games so far, in four kinds.
 
 Twenty-two are historical battles, from the oldest to the newest:
 Carrhae, where the Parthian horse archers shot Crassus's legions to
@@ -58,15 +58,18 @@ the American invasion of the island in the missile crisis of October
 1962; and two from a Soviet attack on West Germany in November 1983,
 the Fulda Gap and the North German Plain.
 
-Five are science fiction: Saltmarsh, a raid in a far-future war of
+Six are science fiction: Saltmarsh, a raid in a far-future war of
 hovercraft and missile tanks in 2187 that uses the engine's optional
 rules for fast mechanized combat; Hollow Station, a mining colony on
 the ice in 2290 holding out against creatures that come up out of
 burrows until the shuttle lands; Terminator Line, an attack on an
 airless moon in 2311 that follows the line of dusk across it; Far
 Suns, a game of exploring, settling and conquering a cluster of stars,
-where you build your own units; and Mandible, two hives of thinking
-insects fighting over a valley of grain, where the dead are food too.
+where you build your own units; Mandible, two hives of thinking
+insects fighting over a valley of grain, where the dead are food too;
+and the Quiet, a small Oregon town in 1957 taken over one neighbour at
+a time by something that came down in the hills, where nobody knows
+who is still themselves.
 
 Two are fantasy: Nightspire, men, elves and dwarves storming a
 witch-king's citadel against orcs, trolls, the walking dead and a spell
@@ -195,6 +198,10 @@ west ahead of a dragon that burns the map as it goes.
 
 ```bash
 ./mandible
+```
+
+```bash
+./juniper
 ```
 
 ```bash
@@ -1439,6 +1446,58 @@ microgame of 1977: its rock-paper-scissors castes, its harvest and its
 cannibal arithmetic. The world, the names, the map and the numbers are
 new.
 
+### The Quiet: Juniper Falls, Oregon, October 1957
+
+A week after Sputnik went up, something else came down in the hills
+above Juniper Falls: a mill, a depot, a main street and the people who
+run them. Now some of the townsfolk have gone quiet. One side is the
+Quiet, the things growing in them; the other is the town, the Sheriff,
+the deputy and the doctor and whoever they can win over.
+
+- **Twelve turns** of four hours, from Saturday morning to dawn on
+  Monday. The Quiet move first. Everyone is in plain sight, but the
+  town can't tell the taken from anyone else: every resident not with
+  the town is drawn the same and moves for the Quiet. The Quiet move
+  (or hold, with Stay put) five of them a turn; the rest wander about
+  their business afterwards, so the town only knows that some of the
+  ones that moved were steered. Each person has an influence (from the
+  paperboy's 2 to the pastor's 19), a strength and a speed.
+- **Taking people**: a taken resident next to a free one can take them
+  over (Orders), once a turn, harder the more influence the victim
+  has. The town's people within 3 hexes (only next door indoors, half
+  as often at night) may see it, and expose both; free townsfolk who see
+  it turn wary, and so does a victim who fights it off. The Quiet can't
+  steer the wary or take them.
+- **Talking**: a town unit next to a resident can talk to them, which
+  ends its turn: the odds depend on both influences, and are better
+  with the wary and worse with the skeptical. A free resident won over
+  joins the town (and a wary one tells who they saw); a taken one may
+  give itself away. Either kind turns skeptical if it doesn't work, so
+  a failure tells nothing.
+- **Fighting**: the town lays hands only on the exposed and on the
+  Pod; the Quiet may fall on anyone with the town, but a taken resident
+  who fights is exposed. Beaten Quiet are mostly taken alive and tied
+  up, and work free if no townsman is beside them at the end of a
+  turn; a beaten townsman may be dragged off and come back taken.
+- **Captives and the Pod**: next to a captive the town can Ask (it may
+  rule out buildings, or give up the Pod's) or Treat (the doctor is
+  better at it): one freed joins the town, and the evidence makes
+  everyone easier to convince. The Mother Pod is hidden in one of ten
+  buildings, chosen afresh each game; a town unit that walks into one
+  searches it.
+- **Winning**: kill the Pod (strength 12, two hits) and the town wins
+  at once. Otherwise at dawn on Monday the town wins if its people hold
+  at least half the influence of everyone left in Juniper Falls, free,
+  taken and captive alike. Computer against computer each side wins
+  about half of 600 games; the town kills the Pod in about a third of
+  them.
+
+The game is after Michael Price's *They've Invaded Pleasantville*, a
+TSR minigame of 1980: its secret take-overs, the townsfolk who wander
+when the invader doesn't steer them, influence and observation, and the
+hidden headquarters. The town, its people, the map and the numbers are
+new.
+
 ## Fantasy
 
 ### Nightspire: the storming of the Witch-King's citadel
@@ -1693,7 +1752,10 @@ The rules are the classic ones, and each part can be changed by a game:
   adds any others. `ATTACK_STRENGTH(engine, hex, attackers, support,
   att, notes)` can change the attack's strength before the odds are
   worked out (one kind of unit good against another), adding words to
-  `notes` for the odds panel. Results are step losses, retreats, exchanges and
+  `notes` for the odds panel. `CAN_ATTACK(engine, unit)` can keep a
+  unit out of every attack (a bystander), and `CAN_TARGET(engine, hex)`
+  can rule a hex out as a target (the Quiet's neighbours, whom the town
+  won't touch on a hunch). Results are step losses, retreats, exchanges and
   eliminations. Defenders who can't retreat stand and lose another step
   between them; in terrain that says `stand` (cities) they lose a step
   instead of retreating at all. Attackers may advance into an emptied
@@ -1925,7 +1987,15 @@ shown by its type's `values`), units made in play every turn and from
 (`ATTACK_STRENGTH`: castes, facing and charges), command traced from
 units that move (`SUPPLY_SOURCES`), overruns only at long odds
 (`ENTER_COST`), terrain changed in play (`engine.alter`), a widget of
-its own, and a computer player that harvests (`AI_CLASS`).
+its own, and a computer player that harvests (`AI_CLASS`); and
+`juniper` for secret identities: every unit made by `SETUP`, so that
+a change of side (its spec's `side`) and of colour is kept in saves, a
+side whose units are drawn like everyone else's (each counter's own
+`colour`, which the minimap uses too), what may attack and be attacked
+(`CAN_ATTACK`, `CAN_TARGET`), a limit on how many units a side moves
+(`ENTER_COST`) while the rest wander (`ON_TURN`), units seen from
+anywhere (`SPOT`), and one computer player for both sides, the town's
+working only from what the town can see (`AI_CLASS`).
 
 - `ID`, `TITLE`, `SUBTITLE`, `INTRO` (pages), `HELP` (pages added to the
   engine's), `ICON` (a function registered with `@grognard.icon`)
