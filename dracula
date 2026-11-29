@@ -1,0 +1,1833 @@
+#!/usr/bin/env python3
+"""Dracula: the hunt for the Count through London.  A sample game for
+the Grognard engine, after the novel by Bram Stoker (1897) and the old
+games of hidden movement.
+
+The Count has come to London with fifty boxes of his native earth and
+hidden them about the city.  He must rest on that earth by day; by night
+he goes where he likes, and feeds.  Professor Van Helsing, Dr Seward,
+Jonathan and Mina Harker, Lord Godalming and Quincey Morris mean to find
+the boxes, and him, and end it.  One side is the Count, unseen; the
+other the hunters, who see only what he leaves behind.  The computer
+keeps the secrets, as a referee would, and can play either side.
+
+Run it with ./dracula (Python 3 with Tk, nothing else).  The game is
+saved to ~/.dracula.json.  ./dracula --selftest checks the map and plays
+a game between two computer players.
+"""
+
+import os
+import sys
+
+# Pydroid starts a script as a Tk app only if the script itself
+# imports tkinter; the engine importing it is not enough.
+try:
+    import tkinter                                     # noqa: F401
+except ImportError:
+    pass
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+import heapq                                           # noqa: E402
+
+import grognard                                        # noqa: E402
+from grognard import ai, counters, widgets             # noqa: E402
+from grognard.gfx import rgb                           # noqa: E402
+from grognard.hexgrid import distance, hid, neighbours, parse  # noqa: E402
+
+ID = 'dracula'
+TITLE = 'Dracula'
+SUBTITLE = 'The hunt through London, October 1893'
+
+INTRO = [
+    "Lucy Westenra is dead, and does not rest. The Count has come to "
+    "London from Transylvania with fifty great boxes of his native earth, "
+    "and his carters have scattered them across the city, to houses he "
+    "has bought under other names.",
+
+    "By day he must lie on that earth, a man and no more. By night he "
+    "walks where he will, as a man, a wolf, a bat or a mist, and he "
+    "feeds. Those he feeds on sicken, and die, and rise again as he is.",
+
+    "Professor Van Helsing has gathered his friends at Dr Seward's "
+    "asylum at Purfleet, beside the Count's own house of Carfax. They "
+    "have the Host, the crucifix, garlic and the knife. They must "
+    "sterilise every box of earth, or find the Count asleep in one.",
+]
+
+# ------------------------------------------------------------------ sides
+
+SIDES = [
+    dict(id='count', name='Count Dracula', adj='Vampire', colour='#6a1424',
+         ink='#f4d8d8', posture='attack', singular=True,
+         about='Nobody sees you unless you show yourself. By night, '
+               'feed (your victims sicken and rise as your brides), '
+               'visit Mina Harker, or fall on a hunter; by dawn be '
+               'within a day\'s walk of a box of your earth, for you must '
+               'end the day on one. Raise three brides at once, or make '
+               'Mina yours, or still be in London on the eighth day.'),
+    dict(id='band', name='The hunters', adj='Hunters', colour='#d8ccaa',
+         ink='#1c1810', posture='attack',
+         about='Van Helsing\'s friends. Search the crates the carters '
+               'left (a search sterilises any earth there), save the '
+               'Count\'s victims with transfusions, keep watch by night '
+               'and never leave Mina alone. Find the Count asleep by day '
+               'and drive the stake home, or leave him no earth to sleep '
+               'on.'),
+]
+ORDER = ['count', 'band']
+
+TURNS = 14              # seven nights and seven days
+STACK = 6
+FOG = True              # (the Count is unseen: SPOT)
+BRIEFING = False        # (where he starts is his secret)
+ZOC = False
+DEFENSIVE_FIRE = 0
+COMBAT_SOUND = 'swords'
+STYLE = 'pictures'
+HIDDEN_SCORE = True
+
+# The Count's strengths: by night, as a wolf, by day and asleep.
+NIGHT = dict(a=6, d=5, m=6)
+WOLF = dict(a=9, d=5, m=6)
+BAT = dict(a=0, d=5, m=9)
+MIST = dict(a=0, d=5, m=4)
+DAY = dict(a=2, d=4, m=3)
+FORMS = dict(man=NIGHT, wolf=WOLF, bat=BAT, mist=MIST)
+COUNT_STEPS = 3
+BRIDE_NIGHT = dict(a=3, d=3, m=5)
+BRIDE_DAY = dict(a=0, d=1, m=0)
+
+ASLEEP = 1              # columns against the Count asleep on his earth
+BOXES = 12              # boxes of earth at the start
+REAL_SITES = 4          # the houses they are in
+DUMMIES = 5             # crates the carters left that hold nothing
+DIES = 3                # bites (and nights of sickness) until a victim dies
+DECLINE = 0.6           # the chance an unwatched victim sickens at dawn
+REPORTED = 0.5          # the chance a victim in the slums is noticed
+BROOD = 3               # brides walking at once: the Count has won
+TAINT = 3               # visits until Mina is his
+HUNGER = 2              # nights without blood until he weakens
+
+
+def night(e, t=None):
+    return (t or e.turn) % 2 == 1
+
+
+def TURN_NAME(t):
+    """Night and day from the night of 1 October 1893."""
+    return ('%d Oct 1893' % (1 + t // 2), 'night' if t % 2 else 'day')
+
+
+# A fight with stakes and knives against the undead: someone always gets
+# hurt, and at long odds the stake goes home (DE).
+CRT = {
+    'columns': ['1:3', '1:2', '1:1', '2:1', '3:1', '4:1', '6:1'],
+    'rows': [
+        ['A1', 'A1', 'A1', 'A1', 'DR', 'D1', 'D1'],
+        ['A1', 'A1', 'A1', 'DR', 'D1', 'D1', 'DE'],
+        ['A1', 'A1', 'DR', 'D1', 'D1', 'DE', 'DE'],
+        ['A1', 'DR', 'D1', 'D1', 'EX', 'DE', 'DE'],
+        ['DR', 'D1', 'D1', 'EX', 'DE', 'DE', 'DE'],
+        ['D1', 'EX', 'EX', 'DE', 'DE', 'DE', 'DE'],
+    ],
+}
+
+# --------------------------------------------------------------- the map
+
+LEGEND = {'m': 'mansions', '.': 'houses', 's': 'slums', 'p': 'park',
+          'c': 'cemetery', 'd': 'docks', 'k': 'marsh', '~': 'thames',
+          '=': 'bridge', 'a': 'asylum', 'C': 'carfax'}
+
+MOVE = dict
+TERRAIN = {
+    'mansions': dict(name='Mansions', colour='#b4aa90', ink='#5a4a3a',
+                     pattern='city', edge='#4a4234', z=6, shift=0,
+                     open=False, los=True, feed=True,
+                     move=MOVE(foot=1, bat=1)),
+    'houses':   dict(name='Streets and houses', colour='#a89c84',
+                     ink='#6a3a2a', pattern='town', edge='#4a4030', z=5,
+                     shift=0, open=False, los=True, feed=True,
+                     move=MOVE(foot=1, bat=1)),
+    'slums':    dict(name='Slums', colour='#8a8070', ink='#4a3a30',
+                     pattern='town', edge='#3a3228', z=4, shift=0,
+                     open=False, los=True, feed=True, slum=True,
+                     move=MOVE(foot=1, bat=1)),
+    'park':     dict(name='Park and heath', colour='#6e9a58',
+                     ink='#4e7a3a', pattern='trees', edge='#3a5a2a', z=2,
+                     shift=0, open=True, los=True,
+                     move=MOVE(foot=1, bat=1)),
+    'cemetery': dict(name='Cemetery', colour='#7a9070', ink='#d0d0c4',
+                     pattern='rough', edge='#4a5a40', z=3, shift=0,
+                     open=True, los=True, move=MOVE(foot=1, bat=1)),
+    'docks':    dict(name='Docks and wharves', colour='#7a7468',
+                     ink='#4a443a', pattern='city', edge='#2a2620', z=7,
+                     shift=0, open=False, los=True,
+                     move=MOVE(foot=1, bat=1)),
+    'marsh':    dict(name='Essex marshes', colour='#7f9a7a',
+                     ink='#4a6a8a', pattern='marsh', edge='#4a6a4a', z=1,
+                     shift=0, open=True, los=True,
+                     move=MOVE(foot=2, bat=1)),
+    'thames':   dict(name='The Thames', colour='#34587a', ink='#5a82a8',
+                     pattern='water', edge='#1a3050', z=9, move={},
+                     shift=0, open=False, los=True, impassable=True),
+    'bridge':   dict(name='Bridge', colour='#8a8274', ink='#5a5248',
+                     pattern='rough', edge='#3a3228', z=8, shift=0,
+                     open=True, los=True, move=MOVE(foot=1, bat=1)),
+    'asylum':   dict(name="Dr Seward's asylum", colour='#a49c8c',
+                     ink='#4a4a6a', pattern='city', edge='#2a2a3a', z=8,
+                     shift=0, open=False, los=True,
+                     move=MOVE(foot=1, bat=1)),
+    'carfax':   dict(name='Carfax', colour='#5a7048', ink='#2a3a20',
+                     pattern='trees', edge='#1a2a10', z=6, shift=0,
+                     open=False, los=True, move=MOVE(foot=1, bat=1)),
+}
+
+MAP = [
+    '..mpppc.cc......kkkkkk',
+    '..mpp..........ss.kkkk',
+    '..m..pp......ssss.kkkk',
+    'mmmm.pp.....sssss.kkkk',
+    'mmppmmm.....sssss.kCkk',
+    'mmppmmm.....sssss.kkkk',
+    'mmmmmmm.....sssdddkkak',
+    '....mmm.....ssdddddkkk',
+    '~=~~~=~=~=~=~~~~~~~~~~',
+    '............ssssddkkkk',
+    '............ssssdd..kk',
+    '...........sssss....kk',
+    '..pp............p...kk',
+    '....................kk',
+]
+COLS, ROWS = len(MAP[0]), len(MAP)
+
+
+def H(c, r):
+    """A hex id from 0-based column and row (ids are 1-based)."""
+    return hid((c, r))
+
+
+# Where the carters might have left boxes: the houses the Count bought,
+# and others like them.
+SITES = [
+    ('347 Piccadilly', H(5, 5)), ('Carfax', H(19, 4)),
+    ('Chicksand Street', H(14, 4)), ('Jamaica Lane', H(13, 10)),
+    ('Westenra tomb', H(6, 0)), ('Highgate', H(9, 0)),
+    ("St Katharine's", H(13, 7)), ('West India Docks', H(16, 6)),
+    ('Surrey Docks', H(16, 9)), ('Walworth', H(9, 11)),
+    ('Chelsea', H(1, 7)), ('Bayswater', H(2, 3)),
+    ('Islington', H(12, 1)), ('Bloomsbury', H(8, 3)),
+    ('Greenwich', H(19, 11)), ('Lambeth', H(5, 10)), ('Bow', H(16, 2)),
+]
+SITE_HEXES = [h for _, h in SITES]
+ASYLUM = H(20, 6)
+CARTERS = H(10, 5)
+BERKELEY = H(4, 5)
+TOMB = H(6, 0)
+
+LABELS = dict({h: n for n, h in SITES}, **{
+    ASYLUM: "Seward's asylum", CARTERS: "Carter Paterson's",
+    H(5, 2): "Regent's Park", H(2, 12): 'Clapham Common',
+    H(3, 8): 'The Thames',
+})
+NAMES_ONLY = {BERKELEY: 'the Berkeley Hotel'}  # named, but not on the map
+
+# Where Mina, in her trance, can tell he is: (name, centre, south of the
+# river), and what she hears there.
+DISTRICTS = [
+    ('Hampstead', (4, 0), False), ('Kensington', (1, 4), False),
+    ('Mayfair', (5, 5), False), ('Westminster', (4, 7), False),
+    ('Bloomsbury', (8, 3), False), ('Islington', (11, 1), False),
+    ('the City', (10, 6), False), ('Whitechapel', (14, 4), False),
+    ('the Docks', (16, 7), False), ('the Essex marshes', (19, 3), False),
+    ('Lambeth', (4, 11), True), ('Southwark', (9, 10), True),
+    ('Bermondsey', (13, 10), True), ('Greenwich', (18, 11), True),
+]
+SOUNDS = {
+    'mansions': 'a clock ticking in an empty room, and dust sheets',
+    'houses': 'cabs in the street, and a church bell',
+    'slums': 'a crowd, and a barrel organ, and someone crying',
+    'park': 'wind in the trees, and the leaves falling',
+    'cemetery': 'earth all around, and silence',
+    'docks': 'water lapping, and timbers creaking',
+    'marsh': 'wind over reeds, and the water birds',
+    'bridge': 'running water, close by',
+    'asylum': 'men shouting, and a door being locked',
+    'carfax': 'old stone, and rats',
+}
+
+# The Count's victims, by name.
+NAMES = [
+    'Ada Fenwick', 'Clara Holt', 'Edith Marchbanks', 'Florence Pye',
+    'Harriet Dowse', 'Ivy Cresswell', 'Jane Tull', 'Kitty Ormerod',
+    'Lavinia Speke', 'Maud Ashdown', 'Nell Garroway', 'Olive Penhaligon',
+    'Phoebe Lark', 'Rose Kettering', 'Susan Abernethy', 'Violet Crane',
+    'Winifred Hale', 'Agnes Stroud', 'Beatrice Lumb', 'Dora Quill',
+]
+
+
+def _districts():
+    """Each hex's district: the nearest centre on its own bank."""
+    out = {}
+    for r in range(ROWS):
+        for c in range(COLS):
+            south = r > 8
+            best = min((d for d in DISTRICTS if d[2] == south),
+                       key=lambda d: distance((c, r), d[1]))
+            out[(c, r)] = best[0]
+    return out
+
+
+DISTRICT_OF = _districts()
+
+# ------------------------------------------------------------- the units
+
+UNIT_TYPES = {
+    'vampire': dict(name='', symbol='count', move='foot', supply=False,
+                    fate='is destroyed', zoc=False),
+    'bride':   dict(name='', symbol='bride', move='foot', supply=False,
+                    fate='is laid to rest', zoc=False),
+    'hunter':  dict(name='', symbol='hunter', move='foot', supply=False,
+                    fate='is killed', zoc=False),
+    'madman':  dict(name='', symbol='madman', move='foot', supply=False,
+                    fate='is killed', zoc=False, stack=0),
+}
+
+counters.PICTURES['count'] = [
+    '....###....', '.#..###..#.', '.##.#+#.##.', '.#########.',
+    '..#######..', '..#######..', '...#####...', '...##.##...']
+counters.PICTURES['bride'] = [
+    '....###....', '...#####...', '....#+#....', '...#####...',
+    '..#######..', '..#######..', '.#########.', '.#########.']
+counters.PICTURES['hunter'] = [
+    '...#####...', '..#######..', '....###....', '...#####...',
+    '..#.###.#..', '....###....', '....#.#....', '...##.##...']
+counters.PICTURES['cross'] = [
+    '....###....', '....###....', '.#########.', '.#########.',
+    '....###....', '....###....', '....###....', '....###....']
+counters.PICTURES['lady'] = [
+    '....###....', '...#####...', '....###....', '...##+##...',
+    '..#######..', '..#######..', '.#########.', '.#########.']
+counters.PICTURES['madman'] = [
+    '....###....', '....###....', '.....#.....', '..#######..',
+    '..#######..', '...#####...', '....#.#....', '...##.##...']
+
+
+def _picture_symbol(name):
+    def draw(p, x, y, w, h, c):
+        counters.picture(p, name, x, y, w, h, c, c)
+    grognard.symbol(name)(draw)
+
+
+for _n in ('count', 'bride', 'hunter', 'cross', 'lady', 'madman'):
+    _picture_symbol(_n)
+
+# (id, counter, full name, attack, defence, steps, symbol, where)
+HUNTERS = [
+    ('vh', 'VAN HELSING', 'Professor Van Helsing', 2, 2, 2, 'cross',
+     ASYLUM),
+    ('seward', 'SEWARD', 'Dr John Seward', 2, 2, 2, 'hunter', ASYLUM),
+    ('jonathan', 'HARKER', 'Jonathan Harker', 3, 2, 2, 'hunter', ASYLUM),
+    ('mina', 'MINA', 'Mina Harker', 0, 1, 2, 'lady', ASYLUM),
+    ('arthur', 'GODALMING', 'Arthur Holmwood, Lord Godalming', 3, 3, 2,
+     'hunter', BERKELEY),
+    ('quincey', 'MORRIS', 'Quincey P. Morris', 4, 3, 2, 'hunter',
+     BERKELEY),
+]
+HUNTER_M = 4            # on foot, by night
+CAB_M = 5               # in hansom cabs, by day
+DOCTORS = ('vh', 'seward')
+
+UNITS = []              # everyone is dealt out by SETUP (spawned, so a
+                        # change of form is saved with the game)
+
+# --------------------------------------------------------- the state
+
+
+def F(e):
+    return e.flags
+
+
+def count(e):
+    return e.units['count']
+
+
+def count_alive(e):
+    return not F(e).get('dead')
+
+
+def shown(e):
+    return bool(F(e).get('shown'))
+
+
+def count_hex(e):
+    """Where the Count really is (his secret)."""
+    u = count(e)
+    if u.alive:
+        return u.hex
+    at = F(e).get('at')
+    return parse(at) if at and count_alive(e) else None
+
+
+def form(e):
+    return F(e).get('form', 'man')
+
+
+def boxes(e):
+    """{site: boxes there}, the Count's secret."""
+    return F(e).setdefault('boxes', {})
+
+
+def total_boxes(e):
+    return sum(boxes(e).values())
+
+
+def marks(e):
+    """The crates the hunters know of: where boxes may be."""
+    return F(e).setdefault('marks', [])
+
+
+def known_real(e):
+    return F(e).setdefault('known', [])
+
+
+def victims(e):
+    """{hex: dict(n=bites, name, known, dead)}."""
+    return F(e).setdefault('vic', {})
+
+
+def brides(e):
+    return [u for u in e.alive('count') if u.kind == 'bride']
+
+
+def hunters(e, mina=True):
+    return [u for u in e.alive('band') if u.kind == 'hunter' and
+            (mina or u.id != 'mina')]
+
+
+def mina(e):
+    u = e.units.get('mina')
+    return u if u is not None and u.alive else None
+
+
+def taint(e):
+    return F(e).get('taint', 0)
+
+
+def site_name(h):
+    return LABELS.get(h, h)
+
+
+def where(e, h):
+    """A hex's name: its label, or the district it's in."""
+    n = LABELS.get(hid(h)) or NAMES_ONLY.get(hid(h))
+    return n or 'a street in %s' % DISTRICT_OF[h]
+
+
+def feedable(e, h):
+    t = e.board.terrain(h)
+    return bool(t and t.get('feed'))
+
+
+def set_stats(u, st):
+    for k in ('a', 'd', 'm'):
+        u.spec[k] = st[k]
+    u.max_mp = st['m']
+
+
+def set_form(e, f):
+    u = count(e)
+    F(e)['form'] = f
+    set_stats(u, FORMS[f])
+    u.spec['move'] = 'bat' if f == 'bat' else 'foot'
+    u.mp = u.max_mp
+    u.spec['formation'] = u.formation = {
+        'man': 'The Count', 'wolf': 'A great grey wolf',
+        'bat': 'A bat', 'mist': 'A mist'}[f]
+    e.changed()
+
+
+def flood(e, starts, mp, mc='foot', block=()):
+    """{hex: cost} within mp of any of starts, by the Count's paths
+    (bridges only over the Thames), not through block."""
+    dist = {}
+    heap = []
+    for h in starts:
+        if h not in block:
+            dist[h] = 0
+            heap.append((0, h))
+    heapq.heapify(heap)
+    b = e.board
+    while heap:
+        c, h = heapq.heappop(heap)
+        if c > dist[h]:
+            continue
+        for n in neighbours(h):
+            t = b.terrain(n)
+            if t is None or t.get('impassable') or n in block:
+                continue
+            k = t['move'].get(mc, t['move'].get('foot'))
+            if k is None:
+                continue
+            nc = c + k
+            if nc <= mp and nc < dist.get(n, 1e9):
+                dist[n] = nc
+                heapq.heappush(heap, (nc, n))
+    return dist
+
+
+def district_hexes(name):
+    return [h for h, d in DISTRICT_OF.items() if d == name]
+
+
+# --------------------------------------------------------------- rules
+
+def SPOT(e, spotter, unit, spot):
+    """Everyone sees everyone (it's a city of gaslight and newspapers),
+    but the Count only when he has shown himself."""
+    if unit.id == 'count' and not shown(e):
+        return None
+    return 99
+
+
+def ROOM(e, h, unit):
+    """The undead keep a hex each."""
+    if unit.side != 'count':
+        return True
+    return not any(x for x in e.at(h, 'count') if x is not unit)
+
+
+def CAN_ATTACK(e, u):
+    if u.id == 'count':             # (not after feeding)
+        return form(e) not in ('bat', 'mist') and not F(e).get('fed')
+    return u.attack > 0
+
+
+def CAN_TARGET(e, h):
+    """A mist can't be fought."""
+    if e.side == 'band':
+        return not any(u.id == 'count' and form(e) == 'mist'
+                       for u in e.at(h, 'count'))
+    return True
+
+
+def COMBAT_SHIFTS(e, target, attackers, support):
+    out = []
+    dfn = e.at(target)
+    vh = any(u.id == 'vh' for u in attackers)
+    if e.side == 'band':
+        if any(u.id == 'count' for u in dfn):
+            if F(e).get('asleep') and not night(e):
+                out.append((ASLEEP, 'asleep on his earth'))
+            elif not night(e):
+                out.append((1, 'by daylight'))
+            elif night(e):
+                out.append((-1 if vh else -2, 'by night' + (
+                    ', the crucifix' if vh else '')))
+        elif any(u.kind == 'bride' for u in dfn):
+            if not night(e):
+                out.append((3, 'asleep in her coffin'))
+            elif not vh:
+                out.append((-1, 'by night'))
+    elif any(u.id == 'vh' for u in dfn):
+        out.append((-2, 'the Host and the crucifix'))
+    return out
+
+
+# ------------------------------------------------------ the Count's orders
+
+def can_act(e, u):
+    return e.moving and u.alive and not u.attacked
+
+
+def ACTIONS(e, u):
+    if not e.moving:
+        return []
+    out = []
+    if u.id == 'count':
+        if night(e):
+            if not u.moved and not u.attacked:
+                for f, label in (('man', 'As a man'), ('wolf', 'Wolf'),
+                                 ('bat', 'Bat'), ('mist', 'Mist')):
+                    if f != form(e):
+                        out.append((label, 'form:' + f, None))
+            why = None
+            if F(e).get('fed'):
+                why = 'has fed tonight'
+            elif form(e) != 'man':
+                why = 'only as a man'
+            elif not can_act(e, u):
+                why = 'has fought'
+            if feedable(e, u.hex):
+                v = victims(e).get(hid(u.hex))
+                out.append(('Feed' if not v else 'Feed on %s' %
+                            v['name'].split()[-1], 'feed', why))
+            m = mina(e)
+            if m and distance(m.hex, u.hex) == 1:
+                alone = not [x for x in e.at(m.hex, 'band')
+                             if x is not m and x.kind == 'hunter']
+                out.append(('Visit Mina', 'mina', why or (
+                    None if alone else 'she is not alone')))
+        else:
+            h = hid(u.hex)
+            if boxes(e).get(h):
+                why = 'has sent one today' if F(e).get('shipped') else None
+                for dest in ship_targets(e, u.hex):
+                    name = site_name(dest)
+                    out.append(('Box to %s' % name, 'box:' + dest,
+                                why or (None if boxes(e)[h] > 1
+                                        else 'the last box here')))
+                    out.append(('Crate to %s' % name, 'crate:' + dest,
+                                why))
+        return out
+    if u.side != 'band' or u.kind != 'hunter':
+        return out
+    why = None if can_act(e, u) else 'has done enough'
+    h = hid(u.hex)
+    if h in marks(e):
+        out.append(('Search %s' % site_name(h), 'search', why))
+    v = victims(e).get(h)
+    if v and v['known'] and not v.get('dead') and u.id in DOCTORS:
+        done = h in F(e).get('transfused', [])
+        out.append(('Transfuse %s' % v['name'].split()[-1], 'transfuse',
+                    why or ('done today' if done else None)))
+    m = mina(e)
+    if u.id == 'vh' and m and m.hex == u.hex and taint(e):
+        out.append(('Hypnotise Mina', 'hypnotise', why or (
+            'done this turn' if F(e).get('hypnotised') else None)))
+    if u.id == 'jonathan' and h == CARTERS:
+        out.append(('Ask the carters', 'carters', why or (
+            'done today' if F(e).get('asked') else None)))
+    return out
+
+
+def ship_targets(e, frm):
+    """The three nearest sites (no hunter there) the Count's carters may
+    take a box or an empty crate to."""
+    taken = {hid(u.hex) for u in e.alive('band')}
+    out = [h for h in SITE_HEXES if h != hid(frm) and h not in taken]
+    out.sort(key=lambda h: (distance(parse(h), frm), h))
+    return out[:3]
+
+
+def ACT(e, u, key):
+    if key.startswith('form:'):
+        set_form(e, key[5:])
+        e.say('The Count takes the shape of %s.' % {
+            'man': 'a man', 'wolf': 'a wolf', 'bat': 'a bat',
+            'mist': 'a mist'}[key[5:]], 'count')
+    elif key == 'feed':
+        feed(e, u)
+    elif key == 'mina':
+        visit_mina(e, u)
+    elif key.startswith('box:') or key.startswith('crate:'):
+        ship(e, u, key)
+    elif key == 'search':
+        search(e, u)
+    elif key == 'transfuse':
+        transfuse(e, u)
+    elif key == 'hypnotise':
+        hypnotise(e, u)
+    elif key == 'carters':
+        carters(e, u)
+
+
+def spent(u):
+    u.mp = 0
+    u.attacked = True
+
+
+def feed(e, u):
+    """A bite: a new victim, or one already sickening one bite nearer
+    the grave.  The papers report it in the morning (in the slums, only
+    sometimes)."""
+    h = hid(u.hex)
+    u.mp = 0
+    F(e)['fed'] = True
+    vs = victims(e)
+    v = vs.get(h)
+    if v is None:
+        used = {x['name'] for x in vs.values()} | set(F(e).get('names', []))
+        name = next((n for n in NAMES if n not in used),
+                    'Miss %d' % len(used))
+        F(e).setdefault('names', []).append(name)
+        v = vs[h] = dict(n=0, name=name, known=False)
+    v['n'] += 1
+    t = e.board.terrain(u.hex)
+    if v['known'] or not t.get('slum') or e.rng.random() < REPORTED:
+        F(e).setdefault('reports', []).append(h)
+    e.say('%s feeds on %s at %s (%d of %d).' % (
+        'The Count', v['name'],
+        where(e, u.hex), v['n'], DIES), 'count')
+    if v['n'] >= DIES:
+        die(e, h)
+
+
+def die(e, h):
+    v = victims(e)[h]
+    v['dead'] = True
+    e.say('%s dies, and will rise at dusk.' % v['name'], 'count')
+    if v['known']:
+        e.say('%s is dead. Unless someone watches by her tonight, she '
+              'will rise.' % v['name'], 'band')
+
+
+def visit_mina(e, u):
+    u.mp = 0
+    F(e)['fed'] = True
+    F(e)['taint'] = taint(e) + 1
+    F(e)['mina_hex'] = hid(mina(e).hex)
+    m = mina(e)
+    e.say('The Count comes to Mina Harker in the night, at %s, and makes '
+          'her drink his blood (%d of %d).' % (where(e, m.hex), taint(e),
+                                               TAINT))
+    e.events.append(('popup', m.hex, 'the Count!', '#ff8080'))
+    e.events.append(('sound', 'lose'))
+    if taint(e) >= TAINT:
+        e.finish('count', 'Mina Harker is the Count\'s now, body and soul, '
+                 'and through her he knows everything the hunters do. '
+                 'The Count wins.')
+
+
+def ship(e, u, key):
+    """The carters take a box (or an empty crate) across London.  The
+    hunters hear only that they delivered something."""
+    kind, dest = key.split(':', 1)
+    here = hid(u.hex)
+    F(e)['shipped'] = True
+    if kind == 'box':
+        boxes(e)[here] -= 1
+        boxes(e)[dest] = boxes(e).get(dest, 0) + 1
+    new = dest not in marks(e)
+    if new:
+        marks(e).append(dest)
+    if dest in known_real(e) and kind == 'crate':
+        pass
+    e.say('The carters take %s from %s to %s.' % (
+        'a box of earth' if kind == 'box' else 'an empty crate',
+        site_name(here), site_name(dest)), 'count')
+    e.say('Carters were seen delivering a great box at %s.' %
+          site_name(dest), 'band')
+    if new:
+        e.events.append(('popup', parse(dest), 'a crate', '#e0c080'))
+
+
+def search(e, u):
+    """Search a crate: if there is earth in it, the Host sterilises it."""
+    spent(u)
+    h = hid(u.hex)
+    n = boxes(e).pop(h, 0)
+    if h in marks(e):
+        marks(e).remove(h)
+    if h in known_real(e):
+        known_real(e).remove(h)
+    if n:
+        e.say('%s finds %d box%s of earth at %s and sterilises %s with '
+              'the Host.' % (u.long, n, '' if n == 1 else 'es',
+                             where(e, u.hex), 'it' if n == 1 else 'them'))
+        e.events.append(('popup', u.hex, '%d sterilised' % n, '#ffffff'))
+        e.events.append(('sound', 'bugle'))
+        F(e)['sterilised'] = F(e).get('sterilised', 0) + n
+    else:
+        e.say('%s searches %s: nothing but an empty crate.' % (
+            u.long, where(e, u.hex)))
+        e.events.append(('popup', u.hex, 'empty', '#c0c0c0'))
+    belief_remove(e, [u.hex])
+
+
+def transfuse(e, u):
+    spent(u)
+    h = hid(u.hex)
+    v = victims(e)[h]
+    F(e).setdefault('transfused', []).append(h)
+    donors = [x for x in e.at(u.hex, 'band') if x is not u and
+              x.kind == 'hunter' and x.id != 'mina']
+    n = 2 if donors else 1
+    v['n'] -= n
+    who = (' with blood from %s' % donors[0].long) if donors else ''
+    if v['n'] <= 0:
+        del victims(e)[h]
+        e.say('%s gives %s a transfusion%s. She will live.' % (
+            u.long, v['name'], who))
+        e.events.append(('popup', u.hex, 'saved', '#a0ffa0'))
+    else:
+        e.say('%s gives %s a transfusion%s; she is a little stronger.' % (
+            u.long, v['name'], who))
+
+
+def hypnotise(e, u):
+    spent(u)
+    F(e)['hypnotised'] = True
+    h = count_hex(e)
+    if h is None:
+        return
+    name = DISTRICT_OF[h]
+    t = e.board.terrain_name(h)
+    F(e)['district'] = name
+    e.say('In her trance Mina whispers: "I hear %s." He is somewhere in '
+          '%s.' % (SOUNDS.get(t, 'nothing'), name), 'band')
+    e.say('Van Helsing hypnotises Mina: she can tell them you are in %s.'
+          % name, 'count')
+    belief_keep(e, district_hexes(name))
+
+
+def carters(e, u):
+    """Jonathan goes through the carters' books for one of the
+    deliveries."""
+    spent(u)
+    F(e)['asked'] = True
+    unk = [h for h in marks(e) if h not in known_real(e)]
+    if not unk:
+        e.say('The carters have nothing more to tell.', 'band')
+        return
+    h = e.rng.choice(sorted(unk))
+    if boxes(e).get(h):
+        known_real(e).append(h)
+        e.say('The carters\' books show heavy boxes of earth delivered to '
+              '%s.' % site_name(h), 'band')
+        e.say('Jonathan Harker has traced your boxes at %s.' %
+              site_name(h), 'count')
+        e.events.append(('popup', parse(h), 'earth!', '#ff8060'))
+    else:
+        marks(e).remove(h)
+        e.say('The carters\' books show only an empty crate went to %s.'
+              % site_name(h), 'band')
+
+
+# --------------------------------------------- what the hunters know
+#
+# P is the set of hexes the Count could be in, as the hunters reckon it
+# from what anyone could see: where they have been, what the papers
+# printed, Renfield's ravings, Mina's trances and the crates.  The
+# computer's hunters play from it; it never looks at the Count himself.
+
+def belief(e):
+    return [parse(h) for h in F(e).get('P', [])]
+
+
+def set_belief(e, hexes):
+    F(e)['P'] = sorted({hid(h) for h in hexes})
+
+
+def belief_remove(e, hexes):
+    gone = {hid(h) for h in hexes}
+    F(e)['P'] = [h for h in F(e).get('P', []) if h not in gone]
+
+
+def belief_keep(e, hexes):
+    keep = {hid(h) for h in hexes}
+    left = [h for h in F(e).get('P', []) if h in keep]
+    F(e)['P'] = left or sorted(keep)
+
+
+def update_belief(e):
+    """At the start of the hunters' turn: where could he have gone?"""
+    if not count_alive(e):
+        F(e)['P'] = []
+        return
+    if shown(e) and count(e).alive:
+        set_belief(e, [count(e).hex])
+        return
+    block = {u.hex for u in e.alive('band') if u.kind == 'hunter'} | \
+        {u.hex for u in brides(e)}
+    P = belief(e) or [parse(h) for h in marks(e)]
+    if night(e):
+        reach = flood(e, P, BAT['m'], 'bat', block)
+    else:
+        rep = [h for h in F(e).get('heard', [])]
+        start = [parse(h) for h in rep] if rep else P
+        reach = flood(e, start, DAY['m'], 'foot', block)
+    new = set(reach)
+    for h in F(e).get('watch', []):
+        w = parse(h)
+        new -= {w} | set(neighbours(w))
+    if night(e):
+        r = F(e).get('raves')
+        near = {h for h in new if distance(h, parse(ASYLUM)) <= 3}
+        if r is True:
+            new &= near
+        elif r is False:
+            new -= near
+        mh = F(e).get('mina_hex')
+        if mh:
+            new &= set(neighbours(parse(mh)))
+    else:
+        new &= {parse(h) for h in marks(e)}
+    if not new:             # he has given the reckoning the slip
+        new = {parse(h) for h in marks(e)} if not night(e) else set(reach)
+    set_belief(e, new)
+
+
+# ----------------------------------------------------------- the turns
+
+def SETUP(e):
+    """The hunters at the asylum and the Berkeley; Lucy in her tomb; the
+    Count's boxes in four houses picked afresh each game, and four empty
+    crates among them; the Count asleep on one of them."""
+    for hid_, name, long, a, d, steps, sym, at in HUNTERS:
+        e.spawn(dict(id=hid_, name=name, long=long, side='band',
+                     type='hunter', a=a, d=d, m=HUNTER_M, steps=steps,
+                     symbol=sym, hex=at, size='',
+                     formation='Van Helsing\'s band'))
+    e.spawn(dict(id='renfield', name='RENFIELD', long='R. M. Renfield',
+                 side='band', type='madman', a=0, d=1, m=0, steps=1,
+                 hex=ASYLUM, size='', formation="Dr Seward's patient"))
+    e.spawn(dict(id='lucy', name='LUCY', long='Lucy Westenra, undead',
+                 side='count', type='bride', a=BRIDE_NIGHT['a'],
+                 d=BRIDE_NIGHT['d'], m=BRIDE_NIGHT['m'], steps=1,
+                 hex=TOMB, size='', formation='The Bloofer Lady'))
+    sites = [h for h in SITE_HEXES if h != TOMB]
+    real = e.rng.sample(sites, REAL_SITES)
+    left = BOXES
+    for i, h in enumerate(real):
+        n = left if i == len(real) - 1 else max(
+            1, BOXES // REAL_SITES + e.rng.randint(-1, 1))
+        boxes(e)[h] = n
+        left -= n
+    dummies = e.rng.sample([h for h in sites if h not in real], DUMMIES)
+    F(e)['marks'] = sorted(real + dummies)
+    start = e.rng.choice(real)
+    e.spawn(dict(id='count', name='DRACULA', long='Count Dracula',
+                 side='count', type='vampire', a=NIGHT['a'],
+                 d=NIGHT['d'], m=NIGHT['m'], steps=COUNT_STEPS,
+                 hex=start, size='', formation='The Count'))
+    F(e)['at'] = start
+    F(e)['P'] = sorted(F(e)['marks'])
+    F(e)['form'] = 'man'
+
+
+def watchers(e):
+    """The hunters who stood still in their last turn keep watch."""
+    return [u for u in e.alive('band') if u.kind == 'hunter' and
+            u.id != 'mina' and not u.moved]
+
+
+def ON_TURN(e, side):
+    if side == 'count':
+        count_turn(e)
+    else:
+        band_turn(e)
+
+
+def count_turn(e):
+    f = F(e)
+    u = count(e)
+    if count_alive(e) and not u.alive:
+        u.status = 'map'
+        u.hex = parse(f['at'])
+        e.changed()
+    f['shown'] = False
+    f['watch'] = [hid(w.hex) for w in watchers(e)]
+    f['mina_hex'] = None
+    f['raves'] = None
+    f['heard'] = []
+    f['district'] = None
+    if night(e):
+        dusk(e)
+    else:
+        dawn(e)
+
+
+def dusk(e):
+    f = F(e)
+    if e.turn > 1:
+        e.say('Night falls over London.')
+    u = count(e)
+    if f.pop('slept', False) and u.steps < u.max_steps:
+        u.steps += 1
+        e.say('The Count wakes on his earth, stronger.', 'count')
+    set_form(e, 'man')
+    f['fed'] = False
+    for b in brides(e):
+        set_stats(b, BRIDE_NIGHT)
+    for h, v in sorted(victims(e).items()):
+        if not v.get('dead'):
+            continue
+        del victims(e)[h]
+        if e.at(parse(h), 'band'):
+            e.say('At dusk the hunters at %s drive a stake through the '
+                  'heart of %s before she can rise.' % (
+                      where(e, parse(h)), v['name']))
+            continue
+        rise(e, parse(h), v['name'])
+
+
+
+def rise(e, h, name):
+    f = F(e)
+    f['risen'] = f.get('risen', 0) + 1
+    b = e.spawn(dict(
+        id='bride%d' % f['risen'], name=name.split()[-1].upper(),
+        long='%s, undead' % name, side='count', type='bride',
+        a=BRIDE_NIGHT['a'], d=BRIDE_NIGHT['d'], m=BRIDE_NIGHT['m'],
+        steps=1, hex=hid(h), size='', formation='One of his brides'))
+    b.mp = b.max_mp
+    e.say('%s rises from her coffin at %s, one of the undead.' % (
+        name, where(e, h)))
+    e.events.append(('popup', h, 'she rises', '#ff6080'))
+    e.events.append(('music', 'rise'))
+    check_brood(e)
+
+
+def check_brood(e):
+    if len(brides(e)) >= BROOD and not e.over:
+        e.finish('count', '%d brides of the Count walk London by night. '
+                 'His new brood is established; he wins.' %
+                 len(brides(e)))
+
+
+def dawn(e):
+    f = F(e)
+    e.say('Dawn.')
+    u = count(e)
+    if not f.get('fed'):
+        f['hunger'] = f.get('hunger', 0) + 1
+        if f['hunger'] >= HUNGER and u.steps > 1:
+            u.steps -= 1
+            e.say('The Count has not fed, and weakens.', 'count')
+    else:
+        f['hunger'] = 0
+    set_form(e, 'man')
+    set_stats(u, DAY)
+    u.mp = u.max_mp
+    f['shipped'] = False
+    for b in brides(e):
+        set_stats(b, BRIDE_DAY)
+    for h, v in sorted(victims(e).items()):
+        if v.get('dead'):
+            continue
+        if e.at(parse(h), 'band'):
+            continue                        # watched through the night
+        if e.rng.random() < DECLINE:
+            v['n'] += 1
+            if v['known']:
+                e.say('%s is weaker this morning.' % v['name'], 'band')
+            if v['n'] >= DIES:
+                die(e, h)
+    if total_boxes(e) <= 0 and count_alive(e):
+        e.finish('band', 'Every box of the Count\'s earth in London is '
+                 'sterilised. He flees for Transylvania with nowhere to '
+                 'rest; the hunters have driven him out, and will follow.')
+
+
+def band_turn(e):
+    f = F(e)
+    u = count(e)
+    f['transfused'] = []
+    f['hypnotised'] = False
+    f['asked'] = False
+    for h in hunters(e):
+        h.spec['m'] = h.max_mp = HUNTER_M if night(e) else CAB_M
+    if count_alive(e) and u.alive:
+        f['at'] = hid(u.hex)
+        show = shown(e) or u.attacked
+        if not show:
+            for h in f.get('watch', []):
+                if distance(parse(h), u.hex) <= 1:
+                    w = next((x for x in e.at(parse(h), 'band')
+                              if x.kind == 'hunter'), None)
+                    if w:
+                        e.say('%s, keeping watch, sees a tall figure in the '
+                              'dark at %s.' % (w.long, where(e, u.hex)))
+                    show = True
+                    break
+        if night(e):
+            rf = e.units.get('renfield')
+            if rf and rf.alive:
+                f['raves'] = distance(u.hex, rf.hex) <= 3
+                if f['raves']:
+                    e.say('Renfield raves in his cell: "The Master is '
+                          'near! He is coming!"', 'band')
+            f['asleep'] = False
+        else:
+            if boxes(e).get(hid(u.hex)):
+                f['asleep'] = True
+                f['slept'] = True
+            else:
+                f['asleep'] = False
+                f['slept'] = False
+                show = True
+                e.say('A tall thin man in a straw hat is seen in the street '
+                      'at %s, by daylight.' % where(e, u.hex))
+        if show:
+            f['shown'] = True
+            e.say('The Count is at %s!' % where(e, u.hex))
+            e.events.append(('popup', u.hex, 'the Count', '#ff6060'))
+        else:
+            u.status = 'gone'
+            u.hex = None
+            e.changed()
+    if not night(e):
+        heard = []
+        for h in f.pop('reports', []):
+            v = victims(e).get(h)
+            if v is None:
+                continue
+            if v['known']:
+                e.say('%s was visited again in the night, at %s.' % (
+                    v['name'], where(e, parse(h))))
+            else:
+                e.say('The morning papers: %s found pale and weak at %s, '
+                      'with two little wounds in her throat.' % (
+                          v['name'], where(e, parse(h))))
+            v['known'] = True
+            e.events.append(('popup', parse(h), 'a victim', '#ff9090'))
+            heard.append(h)
+        f['heard'] = heard
+    update_belief(e)
+    f['heard'] = []
+
+
+def ON_MOVE(e, u, path):
+    if u.side != 'band' or e.side != 'band':
+        return
+    c = count(e)
+    if count_alive(e) and not c.alive and F(e).get('at'):
+        at = parse(F(e)['at'])
+        if at in path[1:]:
+            i = path.index(at)
+            stop = path[i - 1]
+            u.hex = stop
+            u.mp = 0
+            c.status = 'map'
+            c.hex = at
+            F(e)['shown'] = True
+            e.changed()
+            asleep = F(e).get('asleep') and not night(e)
+            e.say('%s comes upon the Count at %s%s!' % (
+                u.long, where(e, at),
+                ', asleep in his box of earth' if asleep else ''))
+            e.events.append(('popup', at, 'the Count!', '#ff6060'))
+            e.events.append(('sound', 'boom'))
+            path = path[:i]
+    belief_remove(e, path)
+
+
+def ON_ELIMINATE(e, u, where):
+    if u.id == 'count':
+        F(e)['dead'] = True
+        e.events.append(('music', 'stake'))
+        e.finish('band', 'Jonathan\'s knife and Quincey\'s Bowie knife '
+                 'go home, and the Count crumbles into dust. The hunters '
+                 'win.')
+        return
+    if u.kind == 'bride':
+        F(e)['staked'] = F(e).get('staked', 0) + 1
+        e.events.append(('music', 'stake'))
+        return
+    if u.side == 'band' and u.kind == 'hunter':
+        e.events.append(('music', 'rise'))
+        if not hunters(e, mina=False):
+            e.finish('count', 'There is no one left to hunt the Count. '
+                     'London is his.')
+
+
+def ON_END_TURN(e):
+    check_brood(e)
+
+
+def VICTORY(e):
+    n = total_boxes(e)
+    return 'count', ('A week has passed and the Count is still in London, '
+                     'with %d box%s of earth to rest on. He wins.' % (
+                         n, '' if n == 1 else 'es'))
+
+
+def SCORE(e, side):
+    if side == 'count':
+        return len(brides(e)) * 3 + taint(e) * 3 + total_boxes(e)
+    return F(e).get('sterilised', 0) + 3 * F(e).get('staked', 0)
+
+
+# ------------------------------------------------------- the computer
+
+class Referee(ai.AI):
+    """Both sides' computer player.  The Count's knows everything, and
+    what the hunters know; he feeds where the papers won't notice, keeps
+    within a walk of a box the hunters aren't near, spreads his earth and
+    lays false trails, and falls on a hunter left alone.  The hunters'
+    sees only what they could: it reckons where he might be (P) and
+    searches the crates in reach of it by day, saves his victims, keeps
+    together at night and never leaves Mina alone."""
+
+    def next_action(self):
+        e = self.e
+        if e.over or e.side != self.side:
+            return ('end',)
+        key = (e.turn, e.side, e.phase)
+        if key != self.key:
+            self.key = key
+            self.done = set()
+            self.plan = {}
+        if e.moving:
+            if self.side == 'count':
+                return self.count_move()
+            return self.band_move()
+        return self.fight()
+
+    def choose_advance(self, result):
+        return []
+
+    # ------------------------------------------------ the Count's mind
+
+    def hunter_hexes(self):
+        return [u.hex for u in self.e.alive('band') if u.kind == 'hunter']
+
+    def site_risk(self, s):
+        """How likely the hunters are to search site s tomorrow."""
+        e = self.e
+        r = 0.0
+        for h in self.hunter_hexes():
+            d = distance(h, s)
+            r += max(0.0, (CAB_M + 3 - d) / (CAB_M + 1.0)) ** 2
+        if hid(s) in known_real(e):
+            r += 0.8
+        P = F(e).get('P', [])
+        if hid(s) in P and P:
+            r += 3.0 / len(P)
+        return r
+
+    def real_sites(self):
+        return [parse(h) for h, n in boxes(self.e).items() if n > 0]
+
+    def refuge(self, h):
+        """The best a night's end at h leaves for the day: a site within
+        a day's walk, the safest one (lower is better); None if none."""
+        best = None
+        reach = flood(self.e, [h], DAY['m'], 'foot',
+                      set(self.hunter_hexes()))
+        for s in self.real_sites():
+            if s in reach:
+                r = self.site_risk(s)
+                if best is None or r < best:
+                    best = r
+        return best
+
+    def danger(self, h):
+        """How many hunters could fall on h tonight, if they knew."""
+        return sum(1 for x in self.hunter_hexes() if distance(x, h) <= 7)
+
+    def spotted(self, h):
+        return any(distance(parse(w), h) <= 1 for w in F(self.e).get(
+            'watch', []))
+
+    def night_value(self, h, mode):
+        e = self.e
+        ref = self.refuge(h)
+        v = -30.0 if ref is None else -6.0 * ref
+        if self.spotted(h):
+            v -= 10 + 2 * self.danger(h)
+        if mode == 'feed' and feedable(e, h):
+            vic = victims(e).get(hid(h))
+            if vic and vic.get('dead'):
+                return None
+            hunger = F(e).get('hunger', 0)
+            val = 7 + 3 * hunger
+            if vic:
+                val += 5 * vic['n']
+            t = e.board.terrain(h)
+            rep = 0.0 if vic and vic['known'] else (
+                REPORTED if t.get('slum') else 1.0)
+            near = [s for s in self.real_sites() if distance(s, h) <= 3]
+            val -= rep * (6.0 if len(near) <= 1 else 3.0)
+            v += val
+        elif mode == 'mina':
+            m = mina(e)
+            if not m or distance(m.hex, h) != 1:
+                return None
+            if [x for x in e.at(m.hex, 'band') if x is not m and
+                    x.kind == 'hunter']:
+                return None
+            v += 40 + 15 * taint(e)
+        elif mode == 'attack':
+            best = None
+            for n in neighbours(h):
+                us = [x for x in e.at(n, 'band')]
+                if not us:
+                    continue
+                dfn = sum(x.defense for x in us)
+                vh = any(x.id == 'vh' for x in us)
+                ratio = WOLF['a'] / max(1, dfn)
+                if vh or ratio < 2:
+                    continue
+                val = 6 + 4 * ratio + (8 if any(
+                    x.id == 'mina' for x in us) else 0)
+                best = max(best or 0, val)
+            if best is None:
+                return None
+            v += best - 4 - self.danger(h)
+        else:
+            v += 0.5 if feedable(e, h) else 0.0
+        return v
+
+    def plan_night(self):
+        e = self.e
+        u = count(e)
+        best = (-1e9, u.hex, 'none', 'man')
+        man = e.reachable(u, mp=NIGHT['m'])
+        cands = set(man) | {u.hex}
+        for h in cands:
+            for mode in ('feed', 'mina', 'attack', 'none'):
+                f = 'wolf' if mode == 'attack' else 'man'
+                v = self.night_value(h, mode)
+                if v is None:
+                    continue
+                v += self.rng.uniform(0, 1.0)
+                if v > best[0]:
+                    best = (v, h, mode, f)
+        if F(e).get('hunger', 0) == 0 and best[2] == 'none':
+            # nothing worth doing: fly somewhere safer
+            reach = flood(e, [u.hex], BAT['m'], 'bat',
+                          set(self.hunter_hexes()) |
+                          {b.hex for b in brides(e)})
+            for h in reach:
+                v = self.night_value(h, 'none')
+                if v is not None and v + 1.5 > best[0]:
+                    best = (v + 1.5, h, 'none', 'bat')
+        return best
+
+    def count_move(self):
+        e = self.e
+        u = count(e)
+        if not count_alive(e) or not u.alive:
+            return self.brides_move()
+        if 'count' not in self.plan:
+            if night(e):
+                self.plan['count'] = self.plan_night()
+            else:
+                self.plan['count'] = self.plan_day()
+        v, dest, mode, f = self.plan['count']
+        if night(e) and form(e) != f and not u.moved:
+            return ('act', 'count', 'form:' + f)
+        if dest != u.hex and 'count-moved' not in self.done:
+            self.done.add('count-moved')
+            if dest in e.reachable(u):
+                return ('move', 'count', dest)
+        if 'count-acted' not in self.done:
+            self.done.add('count-acted')
+            keys = {k for _, k, why in e.actions(u) if not why}
+            if mode == 'feed' and 'feed' in keys:
+                return ('act', 'count', 'feed')
+            if mode == 'mina' and 'mina' in keys:
+                return ('act', 'count', 'mina')
+            if mode == 'ship':
+                k = self.ship_choice(keys)
+                if k:
+                    return ('act', 'count', k)
+        return self.brides_move()
+
+    def plan_day(self):
+        e = self.e
+        u = count(e)
+        reach = dict(e.reachable(u))
+        reach[u.hex] = (0, None)
+        best = None
+        for s in self.real_sites():
+            if s in reach:
+                r = self.site_risk(s) - 0.1 * boxes(e)[hid(s)] + \
+                    self.rng.uniform(0, 0.3)
+                if best is None or r < best[0]:
+                    best = (r, s)
+        if best:
+            return (0, best[1], 'ship', 'man')
+        far = max(reach, key=lambda h: min(
+            [distance(h, x) for x in self.hunter_hexes()] or [99]))
+        return (0, far, 'none', 'man')
+
+    def ship_choice(self, keys):
+        e = self.e
+        opts = [k for k in keys if k.startswith('box:') or
+                k.startswith('crate:')]
+        if not opts:
+            return None
+        here = hid(count(e).hex)
+        n_here = boxes(e).get(here, 0)
+        sites = len(self.real_sites())
+
+        def val(k):
+            kind, dest = k.split(':', 1)
+            d = parse(dest)
+            v = -2.0 * self.site_risk(d)
+            if kind == 'box':
+                v += 3 if n_here >= 3 else (1 if n_here == 2 else -5)
+                v += 2 if sites < 5 else 0
+                v += 2 if not boxes(e).get(dest) else 0
+            else:
+                v += 2.5 if dest not in marks(e) else 0.5
+            return v + self.rng.uniform(0, 0.5)
+        return max(opts, key=val)
+
+    def brides_move(self):
+        e = self.e
+        for b in brides(e):
+            if b.id in self.done:
+                continue
+            self.done.add(b.id)
+            if not night(e) or b.mp <= 0:
+                continue
+            reach = dict(e.reachable(b))
+            reach[b.hex] = (0, None)
+            best = None
+            for h in reach:
+                if e.at(h, 'band'):
+                    continue
+                v = 0.0
+                for x in self.hunter_hexes():
+                    d = distance(x, h)
+                    if d <= HUNTER_M + 1:
+                        v -= 2.5
+                for n in neighbours(h):
+                    us = e.at(n, 'band')
+                    if us and not any(x.id == 'vh' for x in us):
+                        dfn = sum(x.defense for x in us)
+                        if b.attack >= 2 * dfn:
+                            v += 6
+                v += self.rng.uniform(0, 0.5)
+                if best is None or v > best[0]:
+                    best = (v, h)
+            self.plan[b.id] = best[1]
+            if best[1] != b.hex:
+                return ('move', b.id, best[1])
+        return ('end',)
+
+    # ------------------------------------------------ the hunters' mind
+
+    def weights(self):
+        P = belief(self.e)
+        return {h: 1.0 / len(P) for h in P} if P else {}
+
+    def band_move(self):
+        e = self.e
+        order = ['vh', 'quincey', 'arthur', 'jonathan', 'seward', 'mina']
+        if not night(e):
+            order = ['jonathan', 'quincey', 'arthur', 'seward', 'vh',
+                     'mina']
+        if 'claimed' not in self.plan:
+            self.plan['claimed'] = set()
+        for uid in order:
+            u = e.units.get(uid)
+            if u is None or not u.alive or uid in self.done:
+                continue
+            if self.plan.get(uid) is None:
+                self.plan[uid] = 'moved'
+                if u.mp > 0 and not u.attacked:
+                    w = self.weights()
+                    reach = e.reachable(u)
+                    best = (self.band_score(u, u.hex, w) + 1.0, u.hex)
+                    for h in reach:
+                        v = self.band_score(u, h, w) + \
+                            self.rng.uniform(0, 0.3)
+                        if v > best[0]:
+                            best = (v, h)
+                    self.claim(u, best[1])
+                    if best[1] != u.hex:
+                        return ('move', uid, best[1])
+            self.done.add(uid)
+            k = self.band_action(u)
+            if k:
+                return ('act', uid, k)
+        return ('end',)
+
+    def claim(self, u, h):
+        if hid(h) in marks(self.e):
+            self.plan['claimed'].add(hid(h))
+
+    def band_action(self, u):
+        e = self.e
+        keys = {k for _, k, why in e.actions(u) if not why}
+        for k in ('hypnotise', 'transfuse', 'search', 'carters'):
+            if k in keys:
+                return k
+        return None
+
+    def friends_at(self, u, h):
+        return [x for x in self.e.at(h, 'band')
+                if x is not u and x.kind == 'hunter']
+
+    def band_score(self, u, h, w):
+        e = self.e
+        s = 0.0
+        hh = hid(h)
+        c = count(e)
+        here = self.friends_at(u, h)
+        if c.alive and shown(e):
+            d = distance(h, c.hex)
+            if night(e):
+                if d == 1 and u.id != 'mina':
+                    s += 14 if len(here) >= 1 or u.id == 'vh' else 4
+                elif d <= 2:
+                    s += 2
+            else:
+                s += 60 if d == 1 and u.id != 'mina' else max(0, 30 - 4 * d)
+        for b in brides(e):
+            d = distance(h, b.hex)
+            if night(e):
+                if d == 1 and len(here) == 0 and u.id != 'vh':
+                    s -= 6
+            elif u.id != 'mina':
+                s += 30 if d == 1 else max(0, 20 - 2 * d)
+        # the crates
+        if not night(e) or len(here) >= 1:
+            best = 0.0
+            for m in marks(e):
+                if m in self.plan['claimed']:
+                    continue
+                val = 5 + (8 if m in known_real(e) else 0) + \
+                    45 * w.get(parse(m), 0)
+                if night(e):
+                    val *= 0.4
+                d = distance(h, parse(m))
+                best = max(best, val + 3 if d == 0 else val * 0.7 / (1 + d))
+            s += best
+        # the victims
+        for vh_, v in victims(e).items():
+            if not v['known']:
+                continue
+            vx = parse(vh_)
+            d = distance(h, vx)
+            if v.get('dead'):
+                if d == 0 and not [x for x in here]:
+                    s += 30
+                elif u.id != 'mina':
+                    s += 16.0 / (1 + d)
+                continue
+            if u.id in DOCTORS and not night(e) and \
+                    vh_ not in F(e).get('transfused', []):
+                s += (8 + 4 * v['n']) if d == 0 else (4 + 2 * v['n']) / (
+                    1 + d)
+            if night(e) and d == 0 and u.id != 'mina':
+                s += 5 + 2 * v['n']
+        m = mina(e)
+        if u.id == 'vh' and m and taint(e) and not F(e).get('hypnotised'):
+            s += 12 if h == m.hex else 4.0 / (1 + distance(h, m.hex))
+        if u.id == 'mina':
+            vh = e.units.get('vh')
+            if vh and vh.alive:
+                s += 8 if h == vh.hex else 3.0 / (1 + distance(h, vh.hex))
+        if u.id == 'jonathan' and not F(e).get('asked') and not night(e) \
+                and [x for x in marks(e) if x not in known_real(e)]:
+            s += 7 if hh == CARTERS else 2.0 / (1 + distance(h, parse(
+                CARTERS)))
+        # company at night
+        if night(e):
+            n = len(here)
+            if n == 0:
+                s -= 40 if u.id == 'mina' else 10
+            s += 3 * min(n, 3)
+            if any(x.id == 'vh' for x in here):
+                s += 3
+            if m and u.id != 'mina' and h == m.hex and len(here) <= 1:
+                s += 10 + 4 * taint(e)
+        else:
+            s += 0.5 * len(here)
+        if h == u.hex and night(e):
+            s += 1.5                    # stand and watch
+        return s
+
+    # ------------------------------------------------------- fighting
+
+    def fight(self):
+        e = self.e
+        best = None
+        for target in e.targets():
+            att = list(e.attackers_for(target))
+            if not att:
+                continue
+            v = self.attack_value(target, att)
+            if v is not None and (best is None or v > best[0]):
+                best = (v, target, att)
+        if best and best[0] > 0:
+            _, target, att = best
+            return ('attack', target, [x.id for x in att], [])
+        return ('end',)
+
+    def attack_value(self, target, att):
+        e = self.e
+        o = e.odds(target, att)
+        if o['final'] < 0:
+            return None
+        dfn = [x for x in e.at(target) if x.side != self.side]
+        if self.side == 'band':
+            if any(x.id == 'count' for x in dfn):
+                kill, hurt = 120.0, 25.0
+            else:
+                kill, hurt = 25.0, 25.0
+            lose = 9.0
+        else:
+            kill = sum(12 + (10 if x.id == 'mina' else 0) for x in dfn)
+            hurt = 8.0
+            lose = 16.0 if any(x.id == 'count' for x in att) else 6.0
+            if any(x.id == 'count' for x in att) and not shown(e):
+                lose += 3
+        total = 0.0
+        for r in e.outcomes(o['final']):
+            if r['de']:
+                total += kill
+            elif r['d']:
+                total += hurt * r['d']
+            elif r['retreat']:
+                total += 1.0
+            if r['a'] or r['ae']:
+                total -= lose
+        return total / len(e.outcomes(o['final']))
+
+
+AI_CLASS = Referee
+
+
+# --------------------------------------------------------- the screen
+
+def DRAW_MAP(g, s):
+    """The crates (the Count sees which hold earth, and how much), the
+    victims, and the district Mina named."""
+    e = g.e
+    v = g.view
+    viewer = g.viewer()
+    secret = viewer != 'band'
+    shown_ = set(v.visible_hexes())
+    x0c, y0c, x1c, y1c = v.clip()
+    s.set_clip(x0c, y0c, x1c - x0c, y1c - y0c)
+    r = max(3, v.geo.dy // 5)
+    dist = F(e).get('district')
+    if dist and viewer != 'count':
+        for h in district_hexes(dist):
+            if h in shown_:
+                v.outline(s, h, rgb('#c0a0ff'), 1)
+    for k in marks(e):
+        h = parse(k)
+        if h not in shown_:
+            continue
+        sx, sy = v.to_screen(h)
+        x, y = int(sx + v.geo.dx * 0.28), int(sy - v.geo.dy * 0.3)
+        n = boxes(e).get(k, 0)
+        col = rgb('#c09048')
+        s.rect(x - r, y - r + 1, 2 * r, 2 * r - 2, rgb('#2a1a0a'))
+        s.rect(x - r + 1, y - r + 2, 2 * r - 2, 2 * r - 4, col)
+        s.line(x - r + 1, y, x + r - 2, y, rgb('#5a3a1a'))
+        if secret:
+            if n:
+                s.text(x, y - 5, str(n), (255, 255, 255), align='center')
+        elif k in known_real(e):
+            s.text(x, y - 5, '!', (255, 90, 60), align='center')
+        else:
+            s.text(x, y - 5, '?', (40, 24, 8), align='center')
+    for k, vic in victims(e).items():
+        if not (secret or vic['known']):
+            continue
+        h = parse(k)
+        if h not in shown_:
+            continue
+        sx, sy = v.to_screen(h)
+        x, y = int(sx - v.geo.dx * 0.3), int(sy - v.geo.dy * 0.3)
+        col = rgb('#202020') if vic.get('dead') else rgb('#c01020')
+        s.rect(x - r + 1, y - r + 1, 2 * r - 2, 2 * r - 2, col)
+        s.frame(x - r + 1, y - r + 1, 2 * r - 2, 2 * r - 2, rgb('#ffd0d0'))
+        s.text(x, y - 5, '+' if vic.get('dead') else str(vic['n']),
+               (255, 255, 255), align='center')
+    s.set_clip()
+    if secret and viewer is not None:
+        u = count(e)
+        if u.alive and u.hex in shown_ and not shown(e):
+            v.outline(s, u.hex, rgb('#ff4040'), 2)
+
+
+@grognard.widget('hunt')
+class Hunt(grognard.Widget):
+    """How the hunt stands: night or day, brides, Mina, the crates."""
+
+    def height(self, g, w):
+        return 14 + 11 * 7
+
+    def draw(self, g, s, r):
+        from grognard.widgets import panel, ch
+        x, y, w, h = r
+        panel(g, s, r, 'The hunt')
+        e = g.e
+        viewer = g.viewer()
+        yy = y + 13
+        rows = [('#202040' if night(e) else '#e0d080',
+                 'Night' if night(e) else 'Day',
+                 str(e.turn // 2 + 1 if night(e) else e.turn // 2)),
+                ('#c04060', 'Brood', str(len(brides(e)))),
+                ('#e0c0c0', 'Mina', str(taint(e))),
+                ('#c09048', 'Crates', str(len(marks(e)))),
+                ('#ffffff', 'Burnt', str(F(e).get('sterilised', 0)))]
+        if viewer != 'band':
+            rows.append(('#6a1424', 'Earth', str(total_boxes(e))))
+            rows.append(('#6a1424', 'Unfed', str(F(e).get('hunger', 0))))
+        else:
+            rows.append(('#c01020', 'Prey', str(len(
+                [v for v in victims(e).values() if v['known']]))))
+        for col, label, val in rows:
+            s.rect(x + 5, yy + 1, 7, 7, rgb(col))
+            s.frame(x + 5, yy + 1, 7, 7, (0, 0, 0))
+            s.text(x + 15, yy, label, ch(g, 'text'))
+            s.text(x + w - 5, yy, val, ch(g, 'accent'), align='right')
+            yy += 11
+
+    def tap(self, g, x, y, r):
+        return True
+
+
+@grognard.widget('deeds')
+class Orders(widgets.Orders):
+    """The orders, with room for a name on each button."""
+
+    def width(self, g, h):
+        return 236
+
+
+PANELS = dict(
+    right=['date', 'hunt', 'phase', 'minimap', 'scroll'],
+    bottom=['unit', 'deeds', 'log'],
+)
+CHROME = dict(bg='#120c10', panel='#241a20', light='#6a5060',
+              dark='#040204', accent='#e0b0a0', button='#3a2a30',
+              button_hi='#8a6a74', button_lo='#120c10', red='#c03020')
+
+HELP = [
+    "THE COUNT is never seen unless he shows himself: when a hunter "
+    "walks into his hex (the hunter stops next to him), when he fights, "
+    "when a hunter standing watch sees him pass next door, or when he is "
+    "caught away from his earth by day. Where he was last seen is drawn "
+    "faintly. The panel on the right counts the nights and days (seven "
+    "of each), the brood (three wins it for the Count), Mina's visits "
+    "(three), the crates, the boxes burnt and the victims.",
+
+    "NIGHT AND DAY. Turns alternate, from the night of 1 October to the "
+    "eighth day. By night the Count moves 6, as a man (who may feed), a "
+    "wolf (who fights hard), a bat (who flies 9) or a mist (who can't be "
+    "fought); choose before he moves. By day he walks 3, weak, and must "
+    "end the day on a box of his earth, where he sleeps and heals; caught "
+    "elsewhere he is seen. Unfed for two nights, he weakens.",
+
+    "FEEDING. A bite in houses, mansions or slums makes a victim (red, "
+    "with her bites). She sickens at dawn unless a hunter is with her, "
+    "and at three dies; the next dusk she rises as a bride unless a "
+    "hunter stands in her room. The morning papers report each bite, "
+    "except in the slums, where only half are noticed. Three brides at "
+    "once and the Count wins. Brides walk and feed by night and lie "
+    "helpless by day.",
+
+    "THE HUNTERS go 5 by day, in cabs, and 4 on foot by night. Search a "
+    "crate (?) by standing on it: earth "
+    "there is sterilised. Van Helsing and Seward can transfuse a victim "
+    "(twice as well with another hunter in the room). Jonathan can ask "
+    "the carters, at Carter Paterson's in the City, about one crate "
+    "(! means earth). A hunter who stands still keeps watch next door. "
+    "The carters are seen whenever the Count sends a box, or an empty "
+    "crate, somewhere new.",
+
+    "MINA. If she is ever alone at night next to the Count, he may visit "
+    "her; three visits and she is his, and he wins. But once he has, Van "
+    "Helsing can hypnotise her, and she tells them the district he is in "
+    "(outlined). Renfield, in the asylum, raves when his Master is within "
+    "3 hexes at night.",
+
+    "FIGHTING. Against the Count by night the hunters lose two columns "
+    "(one with Van Helsing's crucifix); by day, asleep or awake, they "
+    "gain one. Brides asleep by day are easy. The "
+    "Count and his brides lose two columns against Van Helsing. Destroy the Count, or "
+    "sterilise all his earth so he must flee, and the hunters win; if he "
+    "is still in London after the seventh day, he does.",
+]
+
+# ------------------------------------------------------------------ music
+# A slow waltz in D minor for the night, a march for the day, and stings
+# when a bride rises (or a hunter falls) and when the undead are staked.
+
+MUSIC = {
+    'night': {
+        'tempo': 150, 'bar': 6,
+        'chords': 'Dm A Dm Gm  Dm A Dm Dm',
+        'lead': ('triangle', 0.5, 0.12),
+        'melody': """
+            D5 - - - F5 E5 | C#5 - - - A4 - | D5 - F5 - A5 - |
+            Bb5 - - - G5 - | A5 - G5 - F5 - | E5 - D5 - C#5 - |
+            D5 - - - - -   | . . . . . .""",
+        'voices': [('triangle', 0.5, 0.18, 'R2 - - - - -'),
+                   ('square', 0.25, 0.025, '. . T4 . F4 .')],
+    },
+    'day': {
+        'tempo': 220, 'bar': 8,
+        'chords': 'Gm D Gm F  Bb F Gm D',
+        'lead': ('square', 0.3, 0.07),
+        'melody': """
+            G4 - Bb4 - D5 - - - | F#4 - A4 - D5 - - - |
+            G4 - Bb4 - D5 - G5 - | F5 - - - C5 - - - |
+            D5 - Bb4 - F5 - D5 - | C5 - A4 - F4 - - - |
+            G4 - Bb4 - D5 - C5 Bb4 | A4 - - - D4 - - -""",
+        'voices': [('triangle', 0.5, 0.14, 'R2 - F2 - R2 - F2 -')],
+        'drums': 'k . h . s . h .',
+    },
+    'rise': {
+        'loop': False, 'tempo': 120, 'bar': 4, 'tail': 0.4,
+        'chords': 'Dm Bb A',
+        'lead': ('sine', 0.5, 0.16),
+        'melody': 'D4 - - - | C#4 - - - | D4 - - -',
+        'voices': [('triangle', 0.5, 0.16, 'R2 - - -')],
+    },
+    'stake': {
+        'loop': False, 'tempo': 300, 'bar': 6, 'tail': 0.3,
+        'chords': 'D G D',
+        'lead': ('square', 0.3, 0.1),
+        'melody': 'D5 . D5 . A5 - | B5 - G5 - D6 - | D6 - - - - -',
+        'voices': [('triangle', 0.5, 0.16, 'R2 - - F2 - -')],
+        'drums': 'k . . . . .',
+    },
+}
+
+
+def MOOD(e):
+    return 'night' if night(e) else 'day'
+
+
+ICON = 'dracula'
+
+
+def _fill(p, n, pts, c):
+    """Fill a polygon (points as fractions of the icon)."""
+    pts = [(x * n, y * n) for x, y in pts]
+    y0 = int(min(y for _, y in pts))
+    y1 = int(max(y for _, y in pts)) + 1
+    for y in range(y0, y1):
+        yy = y + 0.5
+        xs = []
+        for (ax, ay), (bx, by) in zip(pts, pts[1:] + pts[:1]):
+            if (ay <= yy < by) or (by <= yy < ay):
+                xs.append(ax + (yy - ay) * (bx - ax) / (by - ay))
+        xs.sort()
+        for i in range(0, len(xs) - 1, 2):
+            x0, x1 = int(xs[i] + 0.5), int(xs[i + 1] + 0.5)
+            if x1 > x0:
+                p.rect(x0, y, x1 - x0, 1, c)
+
+
+@grognard.icon('dracula')
+def draw_icon(p, n):
+    """A bat across a full moon, over the roofs of London."""
+    p.fill('#2a0a14')
+    p.disc(n * 0.5, n * 0.42, n * 0.32, '#d8cca8')
+    p.disc(n * 0.5, n * 0.42, n * 0.29, '#f0e6c8')
+    k = '#120408'
+    wing = [(0.0, 0.0), (0.1, -0.07), (0.25, -0.1), (0.34, -0.03),
+            (0.29, 0.02), (0.24, 0.0), (0.2, 0.07), (0.14, 0.03),
+            (0.09, 0.09), (0.03, 0.05)]
+    for sgn in (-1, 1):
+        _fill(p, n, [(0.5 + sgn * x, 0.4 + y) for x, y in wing], k)
+        _fill(p, n, [(0.5 + sgn * 0.005, 0.33), (0.5 + sgn * 0.035, 0.27),
+                     (0.5 + sgn * 0.04, 0.34)], k)
+    p.disc(n * 0.5, n * 0.42, n * 0.045, k)
+    p.disc(n * 0.5, n * 0.35, n * 0.035, k)
+    p.rect(0, n * 0.8, n, n * 0.2, k)
+    for x, hgt in [(0.0, 0.08), (0.12, 0.15), (0.3, 0.07), (0.42, 0.12),
+                   (0.6, 0.18), (0.76, 0.1), (0.88, 0.14)]:
+        p.rect(n * x, n * (0.8 - hgt), n * 0.12, n * hgt + 1, k)
+    p.rect(n * 0.64, n * 0.55, n * 0.03, n * 0.08, k)
+    p.rect(n * 0.16, n * 0.7, n * 0.03, n * 0.03, '#f0c040')
+    p.rect(n * 0.47, n * 0.73, n * 0.03, n * 0.03, '#f0c040')
+    p.rect(n * 0.8, n * 0.75, n * 0.03, n * 0.03, '#f0c040')
+
+
+if __name__ == '__main__':
+    grognard.run(sys.modules[__name__])

@@ -17,7 +17,7 @@ exception is text: the window draws it over the picture in a real font,
 so it stays smooth however big the window is (View, Text: pixels brings
 back the bitmap font).
 
-There are thirty-four games so far, in four kinds.
+There are thirty-five games so far, in four kinds.
 
 Twenty-two are historical battles, from the oldest to the newest:
 Carrhae, where the Parthian horse archers shot Crassus's legions to
@@ -71,10 +71,12 @@ and the Quiet, a small Oregon town in 1957 taken over one neighbour at
 a time by something that came down in the hills, where nobody knows
 who is still themselves.
 
-Two are fantasy: Nightspire, men, elves and dwarves storming a
+Three are fantasy: Nightspire, men, elves and dwarves storming a
 witch-king's citadel against orcs, trolls, the walking dead and a spell
-that turns regiments into sheep; and the Ember Road, refugees fleeing
-west ahead of a dragon that burns the map as it goes.
+that turns regiments into sheep; the Ember Road, refugees fleeing
+west ahead of a dragon that burns the map as it goes; and Dracula, Van
+Helsing and his friends hunting the Count through London in 1893, a
+game of hidden movement where the computer keeps his secrets.
 
 ```bash
 ./carrhae
@@ -210,6 +212,10 @@ west ahead of a dragon that burns the map as it goes.
 
 ```bash
 ./emberroad
+```
+
+```bash
+./dracula
 ```
 
 If Python reports `No module named '_tkinter'`, install your Python's Tk
@@ -1597,6 +1603,67 @@ The world and its numbers are made up. The fire is built on the
 engine's `alter(hex, terrain)`, which any game can use to change the
 map in play.
 
+### Dracula: the hunt through London, October 1893
+
+Lucy Westenra is dead and does not rest, and the Count is in London
+with his boxes of Transylvanian earth, scattered across the city by
+his carters. Professor Van Helsing, Dr Seward, Jonathan and Mina
+Harker, Lord Godalming and Quincey Morris mean to find the boxes, and
+him. One side is the Count, whom nobody sees; the other the hunters,
+who see only what he leaves behind. The computer is the referee that
+keeps his secrets, whichever side it plays, so the game needs no third
+player; two people can play at one screen, passing it over between
+turns.
+
+- **Fourteen turns**, nights and days, from the night of 1 October.
+  The Count moves first. He is not on the map for the hunters unless
+  he shows himself: when a hunter walks into his hex (and stops next
+  to him), when he fights, when he passes next to a hunter standing
+  watch, or when he is caught by day away from his earth.
+- **The map**: London, 22 by 14 hexes from Bayswater and Chelsea to
+  Seward's asylum and Carfax on the Essex marshes, with the Thames
+  across it. Nobody crosses the running water but by a bridge, and
+  there are none below London Bridge.
+- **The Count**: by night he moves 6 as a man, who may feed, as a wolf,
+  who fights hard, as a bat, who flies 9, or as a mist, who can't be
+  fought. By day he walks 3 as a man, and must end the day on a box of
+  his earth, where he sleeps and heals. Unfed for two nights, he
+  weakens. Once a day, from a box, he can send a box or an empty crate
+  to another house; the hunters only hear that the carters delivered
+  something.
+- **Victims**: a bite in houses, mansions or slums makes a victim, who
+  sickens at dawn unless a hunter is with her, dies at three, and
+  rises at the next dusk as a bride unless a hunter stands in her
+  room. The morning papers report each bite, except in the slums,
+  where only half are noticed. Brides fight by night and lie helpless
+  by day. Lucy is one already.
+- **The hunters** go 5 by day, in cabs, and 4 on foot by night. A hunter standing on a crate can search it,
+  and earth there is sterilised with the Host. Van Helsing and Seward
+  give transfusions; Jonathan can ask the carters' books about one
+  crate; a hunter who stands still keeps watch. If Mina is ever alone
+  at night beside the Count he may visit her, but after that Van
+  Helsing can hypnotise her, and she tells them the district he is in.
+  Renfield raves in his cell when his Master is near.
+- **Fighting**: by night the hunters lose two columns against the
+  Count (one with Van Helsing's crucifix); by day they gain one, and
+  three against brides asleep in their coffins. The undead lose two columns
+  attacking Van Helsing.
+- **Winning**: the hunters win if they destroy the Count, or sterilise
+  every box so that he must flee. The Count wins with three brides
+  walking at once, or if Mina is his (three visits), or if he is still
+  in London after the seventh day. Computer against computer the
+  hunters win a little more often than not (164 games in 300), nearly
+  always by finding him; the Count wins mostly by lasting the week.
+- **Music**: a waltz by night and a march by day, and stings when a
+  bride rises or the undead are staked.
+
+The game is after Steve Jackson's *Undead* (1981): the Count and the
+hunters moving in secret on a map of London, the boxes and the empty
+crates, bites that turn into brides, transfusions and watches by the
+bed, the Count's shapes and day moves. The computer takes the place of
+its referee. The map, the rules and the numbers are new; the people
+are Bram Stoker's, from *Dracula* (1897).
+
 ## Playing
 
 The screen is laid out like the wargames of the early '90s: a menu bar
@@ -1780,7 +1847,8 @@ The rules are the classic ones, and each part can be changed by a game:
   blocks sight (`los: False`), or in weather with its own `spot`; units
   that fought are seen for the rest of the turn. `SPOT(engine, spotter,
   unit, spot)` can set how far each unit is seen from each other one
-  (the night side of a moon).
+  (the night side of a moon), or return None for a unit that isn't seen
+  at all, even next door (a vampire in a crowd).
 - **Walls and fences**: a hexside kind with a `shift` (the stock
   `wall`, -1) shifts an attack when every unit attacking from next door
   comes across one; the stock `fence` (drawn with `posts`) only slows
@@ -2001,7 +2069,14 @@ side whose units are drawn like everyone else's (each counter's own
 (`CAN_ATTACK`, `CAN_TARGET`), a limit on how many units a side moves
 (`ENTER_COST`) while the rest wander (`ON_TURN`), units seen from
 anywhere (`SPOT`), and one computer player for both sides, the town's
-working only from what the town can see (`AI_CLASS`).
+working only from what the town can see (`AI_CLASS`); and `dracula`
+for hidden movement: a unit nobody sees even next door (`SPOT`
+returning None), taken off the map during the other side's turn and
+put back on it in its own (`ON_TURN`), met by enemies who walk into
+its hex (`ON_MOVE`), things on the map that aren't units (crates and
+victims, kept in `engine.flags` and drawn by `DRAW_MAP` differently
+for each side), changes of shape in the unit's spec, and a computer
+player that tracks where he could be from what the hunters have seen.
 
 - `ID`, `TITLE`, `SUBTITLE`, `INTRO` (pages), `HELP` (pages added to the
   engine's), `ICON` (a function registered with `@grognard.icon`)

@@ -1416,6 +1416,8 @@ class Engine:
                     spot = v.spot if wspot is None else min(v.spot, wspot)
                     if hook:
                         spot = hook(self, v, u, spot)
+                        if spot is None:    # not seen even next door
+                            continue
                     if d <= 1 or (d <= spot and t.get('los', True)):
                         out.add(u.id)
                         break
