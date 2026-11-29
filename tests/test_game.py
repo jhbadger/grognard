@@ -31,6 +31,23 @@ class Checks(unittest.TestCase):
             if getattr(GD, 'SUPPLY', {}).get(s):
                 self.assertTrue(e.supply_sources(s)[0])
 
+    def test_music(self):
+        """A game's tunes render, its MOOD names one of them, and the
+        menu and the M key turn the music off and on."""
+        from grognard import sound
+        music = getattr(GD, 'MUSIC', None)
+        if not music:
+            return
+        for name, tune in music.items():
+            self.assertTrue(sound.render_tune(tune), name)
+        g = util.new_game(GD)
+        self.assertIn(g.mood(), music)
+        g.sound.music_on = True
+        g.key('m')
+        self.assertFalse(g.sound.music_on)
+        g.key('m')
+        self.assertTrue(g.sound.music_on)
+
     def test_computer_games(self):
         for seed in (11, 12):
             e = play_out(GD, seed=seed)

@@ -783,6 +783,8 @@ class PlayMode(Mode):
             g.toggle_grid()
         elif k == 'p':
             g.toggle_style()
+        elif k == 'm' and getattr(g.d, 'MUSIC', None):
+            g.toggle_music()
         elif k == 'c':
             g.find_selected()
         elif not self.human():
@@ -1012,6 +1014,9 @@ class Game:
         self.settings_path = os.path.splitext(self.save_path)[0] + \
             '-settings.json'
         self.load_settings()
+        self.mood_clock = 0.0
+        self.sound.set_tune(self.mood())
+        self.sound.prepare_music(getattr(gdef, 'MUSIC', None))
         self.play = PlayMode(self)
         self.modes = [self.play, TitleMode()]
         self.relayout()
@@ -1176,6 +1181,8 @@ class Game:
                                             rgb('#ff6040'), 2.0))
             elif kind == 'sound':           # a game's own: ('sound', name)
                 self.sound.play(ev[1])
+            elif kind == 'music':           # a sting: ('music', name)
+                self.sound.sting(ev[1])
             elif kind == 'popup':           # ('popup', hex, text, colour)
                 self.anims.append(Popup(ev[1], ev[2], rgb(
                     ev[3] if len(ev) > 3 else '#e0c0ff'), 2.0))
@@ -1280,8 +1287,22 @@ class Game:
         self.anims = [a for a in self.anims if not a.blocking]
         self.dirty = True
 
+    def mood(self):
+        """The tune for how the game stands: the game's MOOD(engine), or
+        its tune 'main', if it has music."""
+        fn = getattr(self.d, 'MOOD', None)
+        if fn:
+            return fn(self.e)
+        return 'main' if 'main' in (getattr(self.d, 'MUSIC', None) or {}) \
+            else None
+
     def update(self, dt):
         self.clock += dt
+        self.mood_clock -= dt
+        if self.mood_clock <= 0:
+            self.mood_clock = 0.5
+            self.sound.set_tune(self.mood())
+        self.sound.tick()
         if self.anims:
             for a in self.anims:
                 a.t += dt
@@ -1377,8 +1398,12 @@ class Game:
                          ('Speed: %s' % SPEEDS[self.speed][0],
                           self.cycle_speed),
                          ('Sound: %s' % ('on' if self.sound.on else 'off'),
-                          self.toggle_sound),
-                         ('Sides...', self.choose_sides)]),
+                          self.toggle_sound)] +
+                        ([('Music: %s   M' % ('on' if self.sound.music_on
+                                              else 'off'),
+                           self.toggle_music)]
+                         if getattr(self.d, 'MUSIC', None) else []) +
+                        [                         ('Sides...', self.choose_sides)]),
             ('Help', [('How to play   ?', self.show_help),
                       ('Charts   T', self.show_charts),
                       ('About %s' % self.d.TITLE, self.show_about)]),
@@ -1432,6 +1457,11 @@ class Game:
 
     def toggle_sound(self):
         self.sound.on = not self.sound.on
+        self.save_settings()
+
+    def toggle_music(self):
+        self.sound.music_on = not self.sound.music_on
+        self.flash('Music %s' % ('on' if self.sound.music_on else 'off'))
         self.save_settings()
 
     def cycle_skill(self):
@@ -1762,6 +1792,8 @@ class Game:
         self.skill = d.get('skill', self.skill)
         if not d.get('sound', True):
             self.sound.on = False
+        if not d.get('music', True):
+            self.sound.music_on = False
 
     def save_settings(self):
         try:
@@ -1769,7 +1801,8 @@ class Game:
                 json.dump(dict(zoom=self.view.zoom, style=self.style,
                                smooth_text=self.smooth_text,
                                grid=self.view.grid, speed=self.speed,
-                               skill=self.skill, sound=self.sound.on), fh)
+                               skill=self.skill, sound=self.sound.on,
+                               music=self.sound.music_on), fh)
         except OSError:
             pass
 
@@ -2024,7 +2057,8 @@ HELP = [
     "KEYS. Arrows scroll; + and - zoom; N next unit (or target); U undo; "
     "E or Space ends the phase; A or Enter attacks; Esc cancels or opens "
     "the menus; C finds the selected unit; T shows the combat and "
-    "terrain charts; L the log; G the hex grid; P counter pictures; ? "
+    "terrain charts; L the log; G the hex grid; P counter pictures; M "
+    "the music (in a game that has some); ? "
     "this help. Drag the map to scroll it, or use the arrows on the "
     "panel.",
 ]

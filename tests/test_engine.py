@@ -1,6 +1,8 @@
 """The engine's own tests: hex geometry, and the rules played out on a
 tiny scenario."""
 
+import os
+import tempfile
 import unittest
 
 import util
@@ -580,6 +582,83 @@ class Production(unittest.TestCase):
         u = e.build('inf', parse('0102'))
         e.take_losses([yard, u], 1)
         self.assertEqual((yard.steps, u.steps), (2, 1))
+
+
+
+class Music(unittest.TestCase):
+    """The loop and the stings, with a player that only keeps a list."""
+
+    class Player:
+        music = True
+
+        def __init__(self):
+            self.started, self.live = [], []
+
+        def start(self, path):
+            test = self
+
+            class H:
+                def poll(h):
+                    return None if h in test.live else 0
+
+                def terminate(h):
+                    if h in test.live:
+                        test.live.remove(h)
+            h = H()
+            self.started.append(os.path.basename(path))
+            self.live.append(h)
+            return h
+
+    TUNES = {
+        'main': dict(tempo=600, bar=2, chords='C G', lead=(
+            'triangle', 0.5, 0.1), melody='C5 - | D5 .'),
+        'other': dict(tempo=600, bar=2, chords='Am', lead=(
+            'sine', 0.5, 0.1), melody='A4 -', voices=[
+            ('square', 0.25, 0.05, 'R3 E2')], drums='k h'),
+        'sting': dict(loop=False, tempo=600, bar=2, chords='C', lead=(
+            'square', 0.5, 0.1), melody='C6 G5'),
+    }
+
+    def sound(self):
+        from grognard.sound import Sound
+        s = Sound.__new__(Sound)
+        Sound.__init__(s, 'test')
+        s.dir = tempfile.mkdtemp(prefix='grognard-music-')
+        s.player = self.Player()
+        s.set_tune('main')
+        s.music = dict(self.TUNES)
+        s._render_music()
+        return s
+
+    def test_loop_sting_and_off(self):
+        s = self.sound()
+        p = s.player
+        self.assertEqual(set(s.tunes), set(self.TUNES))
+        s.tick()
+        s.tick()
+        self.assertEqual(len(p.started), 1)
+        self.assertIn('music-main', p.started[-1])
+        p.live.clear()                      # it finished: again
+        s.tick()
+        self.assertEqual(len(p.started), 2)
+        s.sting('sting')
+        s.tick()
+        self.assertIn('music-sting', p.started[-1])
+        self.assertEqual(len(p.live), 1)    # the loop stopped for it
+        s.tick()
+        self.assertEqual(len(p.started), 3)  # and waits for it
+        p.live.clear()
+        s.sting_until = 0
+        s.tick()
+        self.assertIn('music-main', p.started[-1])
+        s.set_tune('other')
+        s.tick()
+        self.assertIn('music-other', p.started[-1])
+        s.music_on = False
+        s.tick()
+        self.assertEqual(p.live, [])
+        s.sting('sting')                    # no stings with it off
+        self.assertEqual(s.stings, [])
 
 
 if __name__ == '__main__':

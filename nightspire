@@ -357,6 +357,10 @@ def ON_TURN(e, side):
 
 
 def ON_ELIMINATE(e, u, where):
+    was = e.units.get(u.spec.get('was'))
+    if u.kind in HEROES or (was and was.kind in HEROES):
+        e.events.append(('music', 'lament' if u.side == 'al'
+                         else 'triumph'))
     if u.id == KING:
         e.flags['king_dead'] = e.turn
         e.say('The Witch-King is dead, and the dead falter.')
@@ -1055,6 +1059,72 @@ sound.EFFECTS['spell'] = lambda: sound.mixdown(
     sound.seq(*[sound.tone(440 * 2 ** (k / 5), 0.06, 'sine', 0.16)
                 for k in range(10)]),
     sound.whoosh(0.6, 0.4))
+
+
+# ------------------------------------------------------------------ music
+# A jig over a drone for the Alliance, a slow dirge for the Dark Host,
+# and a sting when a hero falls.  (The notation is in grognard/sound.py.)
+
+MUSIC = {
+    'alliance': {   # pipes and tabor, in D with a flattened seventh
+        'tempo': 200, 'bar': 6,
+        'chords': 'D D C D  D G A D  G G D D  C C A D',
+        'lead': ('triangle', 0.5, 0.09),
+        'melody': """
+            D5 - F#5 A5 - F#5 | D5 - F#5 A5 - D6 | C6 - B5 A5 - G5 |
+            F#5 - E5 D5 - .   | A4 - D5 F#5 - A5 | B5 - A5 G5 - B5 |
+            A5 - G5 E5 - C#5  | D5 - - - . .     | G5 - A5 B5 - G5 |
+            D6 - B5 G5 - B5   | A5 - F#5 D5 - F#5 | A5 - - A5 - .  |
+            G5 - E5 C5 - E5   | G5 - A5 G5 - E5  | E5 - F#5 G5 - E5 |
+            D5 - - - . .""",
+        'voices': [('square', 0.15, 0.025, 'D3 - - - - -'),
+                   ('triangle', 0.5, 0.16, 'R2 - . F2 - .'),
+                   ('square', 0.25, 0.015, '. T4 F4 . T4 F4')],
+        'drums': 'k . h s . h',
+    },
+    'dark': {       # a slow dirge, with a tolling bell
+        'tempo': 132, 'bar': 8,
+        'chords': 'Dm Eb Dm Eb  Gm A Dm Dm',
+        'lead': ('sine', 0.5, 0.15),
+        'melody': """
+            A4 - - - D5 - F5 -  | Eb5 - - - - - D5 - |
+            A4 - - - D5 - F5 -  | G5 - - - Eb5 - - - |
+            D5 - - - Bb4 - G4 - | A4 - - - C#5 - E5 - |
+            F5 - E5 - D5 - C#5 - | D5 - - - - - . .""",
+        'voices': [('triangle', 0.5, 0.22, 'R2 - - - - - - -'),
+                   ('sine', 0.5, 0.05, 'F3 - - - - - - -'),
+                   ('square', 0.12, 0.02, 'R4 . . . . . F4 .')],
+        'drums': 'k . k . . . . .',
+    },
+    'lament': {     # an Alliance hero is slain
+        'loop': False, 'tempo': 180, 'bar': 4, 'tail': 0.3,
+        'chords': 'Dm A Dm',
+        'lead': ('triangle', 0.5, 0.14),
+        'melody': 'A4 - G4 F4 | E4 - C#4 - | D4 - - -',
+        'voices': [('sine', 0.5, 0.14, 'R3 - - -'),
+                   ('triangle', 0.5, 0.12, 'R2 - - -')],
+    },
+    'triumph': {    # a Dark hero is slain
+        'loop': False, 'tempo': 360, 'bar': 6, 'tail': 0.3,
+        'chords': 'D D G D',
+        'lead': ('square', 0.3, 0.1),
+        'melody': """D5 . D5 . D5 . | A5 - - - - - | G5 - B5 - D6 - |
+                     D6 - - - - -""",
+        'voices': [('triangle', 0.5, 0.16, 'R2 - - F2 - -'),
+                   ('square', 0.3, 0.03, 'F4 - - - - -')],
+        'drums': 'k . . . . .',
+    },
+}
+
+
+def MOOD(e):
+    """The Alliance's jig while it is winning, the dirge while the Dark
+    Host is (it must be MARGIN ahead), and the winner's when it's over."""
+    if e.over:
+        w = e.winner
+    else:
+        w = 'wk' if e.vp('wk') - e.vp('al') >= MARGIN else 'al'
+    return 'dark' if w == 'wk' else 'alliance'
 
 
 if __name__ == '__main__':

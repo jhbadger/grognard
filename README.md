@@ -1544,6 +1544,10 @@ other way to end him.
   Malgrith is worth 10. The Dark Host must finish 10 VP ahead to win.
   Computer against computer it wins 33 games in 60. The end of the
   game tells what became of every hero who was turned into a sheep.
+- **Music**: a jig on pipes and tabor while the Alliance is winning, a
+  slow dirge while the Dark Host is (10 VP ahead or more), a sad sting
+  when an Alliance hero is slain and a fanfare when a Dark one is. `M`
+  or Options > Music turns it off, apart from the sound effects.
 
 The world, its people and its numbers are all made up; the mechanics
 are the engine's, with spells built on a game's own orders.
@@ -1647,11 +1651,13 @@ in columns underneath.
 | `L` | the log |
 | `G` | hex grid on or off |
 | `P` | NATO symbols or pictures on the counters |
+| `M` | music on or off (in a game that has music) |
 | Esc | cancel, or the menus |
 | `?` | help |
 
 The Options menu sets how well the computer plays (Easy, Normal, Hard),
-how fast it moves, the sound, and which sides it plays. The game saves
+how fast it moves, the sound effects, the music (in a game that has
+some), and which sides it plays. The game saves
 itself to `~/.crossroads.json` at the start of every player turn and
 when you quit; Continue on the title screen picks it up.
 
@@ -1698,7 +1704,7 @@ a phone won't take the new build without uninstalling the old one first.
 | `game.py` | the menu bar, the modes (title, play, dialogs, menus, charts), input, animation, the computer's turns, saving and settings |
 | `gfx.py`, `font.py`, `png.py` | the framebuffer, the bitmap font and PNG screenshots (from blobber) |
 | `textfont.py` | the size of the smooth font the windows draw text in |
-| `sound.py` | synthesized effects (blobber's players) |
+| `sound.py` | synthesized effects and music (blobber's players) |
 | `tkshell.py`, `kivyshell.py` | the Tk and Kivy windows |
 | `build.py` | the icon, the macOS app and the Android project |
 
@@ -2032,6 +2038,13 @@ working only from what the town can see (`AI_CLASS`).
 - `COMBAT_SOUND`: the sound of a fight when no unit has its own
   (`'gun'` by default; `'swords'` for blades). A unit or type's `fight`
   is its own (`'bow'` for archers); a barrage booms.
+- `MUSIC`: tunes by name, synthesized and cached in `~/.cache/<game>`
+  (the notation is described in `sound.py`), and `MOOD(engine)`, the
+  name of the loop that should play now (without it, `'main'`). A tune
+  with `loop: False` is a sting: an `('music', name)` event in
+  `engine.events` plays it once, the loop stopping for it (Nightspire's
+  fallen heroes). The Options menu and `M` turn music off; `--mute`
+  turns off both.
 - `STYLE = 'pictures'` for little pictures on the counters instead of
   NATO symbols; `ZOOM` for the zoom a game starts at; `FONT` for the
   smooth text's font.

@@ -178,7 +178,7 @@ def run(gdef, argv=None):
     snd.prepare()
     g = Game(gdef, snd)
     if '--mute' in argv:
-        snd.on = False
+        snd.on = snd.music_on = False
     try:
         if use_kivy:
             from .kivyshell import KivyShell
