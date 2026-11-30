@@ -344,6 +344,41 @@ class Rules(unittest.TestCase):
         self.assertEqual(act[1], r2.hex)
 
 
+class CutRoads(unittest.TestCase):
+    def test_blown_bridge(self):
+        """Over a cut road movement goes as if there were none."""
+        cut = set()
+        d = util.tiny(
+            ROADS=[('road', ['0603', '0703'])],
+            HEXSIDES={'river': dict(cost={'foot': 2, 'wheel': None})},
+            ROAD_CUT=lambda e, a, b: (min(a, b), max(a, b)) in cut)
+        e = Engine(d, seed=1)
+        a, b = parse('0603'), parse('0703')
+        u = e.units['b1']
+        self.assertEqual(e.enter_cost(u, a, b), 0.5)
+        self.assertEqual(e.enter_cost(u, a, b, 'wheel'), 0.5)
+        cut.add((min(a, b), max(a, b)))
+        e.changed()
+        ground = e.board.terrain(b)['move']['foot']
+        self.assertEqual(e.enter_cost(u, a, b), ground + 2)
+        self.assertIsNone(e.enter_cost(u, a, b, 'wheel'))
+        self.assertIsNone(e.enter_cost(u, b, a, 'wheel'))
+
+
+class StepCosts(unittest.TestCase):
+    def test_enter_cost_on_roads(self):
+        """ENTER_COST sees steps along roads too, and may forbid them."""
+        shut = []
+        d = util.tiny(ENTER_COST=lambda e, u, a, b, c:
+                      None if b in shut else c + 1)
+        e = Engine(d, seed=1)
+        a, b = parse('0201'), parse('0301')
+        u = e.units['b1']
+        self.assertEqual(e.enter_cost(u, a, b), 1.5)
+        shut.append(b)
+        self.assertIsNone(e.enter_cost(u, a, b))
+
+
 class FastRules(unittest.TestCase):
     """The optional rules: ranged fire, a second move, disabled results,
     overruns, no zones of control, exits by type and unit values."""

@@ -94,7 +94,7 @@ WEATHER_TYPES = {
 AIR = ['nato']
 
 HANOVER = '0706'
-BREAKTHROUGH = 6        # Soviet steps across the Weser: the end
+BREAKTHROUGH = 8        # Soviet steps across the Weser: the end
 BLOW_RANGE = 3          # a bridge is fired when the enemy is this close
 
 
@@ -265,7 +265,7 @@ OBJECTIVES = {
 }
 STEP_VP = 1
 EXIT_VP = 3
-MARGIN = 1              # set from ./northag --simulate 60
+MARGIN = 8              # set from 200 computer games
 
 # Soviet units off the west edge between the Deister and the canal
 # are across the Weser.
@@ -334,21 +334,10 @@ def _demolitions(e):
     e.changed()
 
 
-def ENTER_COST(e, u, a, b, c):
+def ROAD_CUT(e, a, b):
     """A blown bridge is no bridge: the river costs what it would
     anywhere else, and the canal can't be crossed at all."""
-    if ((a, b) if a <= b else (b, a)) not in blown(e):
-        return c
-    t = e.board.terrain(b)
-    mc = u.move_class
-    base = t['move'].get(mc, t['move'].get('foot'))
-    if base is None:
-        return None
-    riv = e.board.river(a, b)
-    rc = riv['cost'].get(mc, 1) if riv else 0
-    if rc is None:
-        return None
-    return base * e.weather().get('move', 1) + rc
+    return ((a, b) if a <= b else (b, a)) in blown(e)
 
 
 def DRAW_MAP(g, s):
@@ -443,7 +432,7 @@ def _score(e):
 
 
 def VICTORY(e):
-    """Taking Hanover, or getting four steps over the Weser, wins at
+    """Taking Hanover, or getting BREAKTHROUGH steps over the Weser, wins at
     once (ON_END_TURN).  Otherwise the margin decides."""
     m = e.vp('wp') - e.vp('nato')
     if m >= MARGIN + 8:
@@ -631,7 +620,7 @@ HELP = [
     "else. At the start of every Soviet turn each bridge with a Soviet "
     "unit within %d hexes of it is blown two times in three, and marked "
     "with a red cross: after that the river costs what it would "
-    "anywhere, and the canal is closed there. A bridge with a Soviet "
+    "anywhere, and the canal is closed there, to supply as well. A bridge with a Soviet "
     "unit on either end is taken intact and can't be blown. Attacks "
     "across a river or the canal are at half strength." % BLOW_RANGE,
 

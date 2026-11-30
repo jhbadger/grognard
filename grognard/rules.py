@@ -647,6 +647,16 @@ class Engine:
 
     # --------------------------------------------------------- movement
 
+    def road(self, a, b):
+        """The kind of road from a to b that can be used now, or None.
+        ROAD_CUT(engine, a, b) says when one can't (its bridge is blown):
+        the ground and the river are then as they'd be without it."""
+        road = self.board.road(a, b)
+        hook = getattr(self.d, 'ROAD_CUT', None)
+        if road and hook and hook(self, a, b):
+            return None
+        return road
+
     def enter_cost(self, unit, a, b, mclass=None):
         """Movement points for unit to go from a into neighbour b (None if
         it can't)."""
@@ -654,23 +664,21 @@ class Engine:
         t = self.board.terrain(b)
         if t is None or t.get('impassable'):
             return None
-        road = self.board.road(a, b)
-        if road:
-            c = self.board.Rd[road]['cost'].get(mc, 1)
-            if c is not None:
-                return c
-        c = t['move'].get(mc, t['move'].get('foot'))
-        if c is None:
-            return None
-        c = c * self.weather().get('move', 1)
-        riv = self.board.river(a, b)
-        if riv:
-            rc = riv['cost'].get(mc, 1)
-            if rc is None:
+        road = self.road(a, b)
+        c = self.board.Rd[road]['cost'].get(mc, 1) if road else None
+        if c is None:                   # no road, or none for its kind
+            c = t['move'].get(mc, t['move'].get('foot'))
+            if c is None:
                 return None
-            c += rc
+            c = c * self.weather().get('move', 1)
+            riv = self.board.river(a, b)
+            if riv:
+                rc = riv['cost'].get(mc, 1)
+                if rc is None:
+                    return None
+                c += rc
         hook = getattr(self.d, 'ENTER_COST', None)
-        if hook:                        # the wind, or the like
+        if hook:                        # the wind, fire, or the like
             c = hook(self, unit, a, b, c)
         return c
 
@@ -858,7 +866,7 @@ class Engine:
                     t = self.board.terrain(n)
                     if t is None or t.get('impassable') or not ok(n):
                         continue
-                    road = self.board.road(h, n)
+                    road = self.road(h, n)
                     riv = self.board.river(h, n)
                     if riv and not road and \
                             riv['cost'].get('wheel', 1) is None:

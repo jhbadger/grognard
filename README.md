@@ -17,9 +17,9 @@ exception is text: the window draws it over the picture in a real font,
 so it stays smooth however big the window is (View, Text: pixels brings
 back the bitmap font).
 
-There are thirty-five games so far, in four kinds.
+There are thirty-six games so far, in four kinds.
 
-Twenty-two are historical battles, from the oldest to the newest:
+Twenty-three are historical battles, from the oldest to the newest:
 Carrhae, where the Parthian horse archers shot Crassus's legions to
 pieces in 53 BC; Tours, where the Frankish foot stood against the
 horsemen of al-Andalus in 732; Hastings, Harold's shield wall on its
@@ -43,7 +43,9 @@ Isandlwana in 1879; San Juan Hill, where Roosevelt and the Rough Riders
 went up Kettle Hill outside Santiago de Cuba in 1898; Tanga, where an
 Indian army landing in German East Africa in 1914 was beaten by the
 askari and by swarms of bees; Belleau Wood, the Marines crossing the
-wheat into the machine guns in June 1918; and three from 1944: Drvar,
+wheat into the machine guns in June 1918; Cork, the National Army's
+landing behind the republicans' lines in the Irish Civil War in August
+1922; and three from 1944: Drvar,
 the SS parachute raid on Tito's headquarters in the mountains of Bosnia
 in May; Pegasus Bridge, the glider-borne company holding the bridges
 over the Caen Canal and the Orne in the first hours of D-Day; and
@@ -151,6 +153,10 @@ game of hidden movement where the computer keeps his secrets.
 ```
 
 ```bash
+./cork
+```
+
+```bash
 ./drvar
 ```
 
@@ -253,8 +259,8 @@ loaded with arrows.
   eagle (a legion destroyed), 3 for Publius Crassus and 5 for Crassus;
   the Romans each step that reaches Carrhae and each Parthian step.
   Publius's death costs the Romans a column, and Crassus's another.
-  The Parthians must finish 10 VP ahead. Computer against computer
-  each side wins 30 games in 60; the Romans get about half their
+  The Parthians must finish 8 VP ahead. Computer against computer
+  the Parthians win 101 games in 200; the Romans get about half their
   steps to Carrhae.
 
 It's an hour a turn and a legion a counter, so this is the battle much
@@ -641,8 +647,8 @@ under Henry Dodge and James D. Henry on the heights above.
   across and 2 for each militia step; the militia each warrior step, 4
   for each group of the band overtaken, Black Hawk (4), and the knoll
   and the crossing if they hold them at the end. Computer against
-  computer the Sauk win 28 games in 60: about half the families get
-  across, and the warriors lose six times as many steps as the
+  computer the Sauk win 95 games in 200: over half the families get
+  across, and the warriors lose eight times as many steps as the
   militia.
 
 The order of battle is simplified, and the map is a reasonable guess,
@@ -910,6 +916,53 @@ village of Bouresches, across open wheat.
 It took the Marines until 26 June to clear the wood; this is only the
 first day. The battalions are the real ones, the strengths are set for
 play, and the map follows the ground, not a survey.
+
+### Cork: the Irish Civil War, 8-10 August 1922
+
+The republicans, the part of the IRA that would not have the Treaty,
+hold Munster behind a line of their best men at Kilmallock. Emmet Dalton
+of the National Army goes round it by sea: at two in the morning he
+lands at Passage West, seven miles from Cork, with 450 men, an
+18-pounder and some armoured cars, and the trains start back from
+Kilmallock.
+
+- **Fifteen turns**, four hours each by day and one for each night, to
+  the evening of the 10th. The National Army moves first. Among small
+  fields and hedges, woods and streets a unit is seen only from the next
+  hex. At night every attack loses a column. The fight is on a table of
+  its own, where a position is given up more often than fought to the
+  end.
+- **The road to Cork** runs through Rochestown, under the Capuchin
+  friary's woods, and over the heights to Douglas. The republicans have
+  a few sections there to begin with, and a post at Carrigaloe that
+  fires across the water at the quays; columns come in by train on turns
+  3, 5 and 7. Their Lewis guns fire at the next hex. Dalton gives
+  attacks next to him a column; Sandow O'Donovan takes one off attacks
+  on his hex. The republicans' armoured car, the River Lee, breaks down
+  one turn in four.
+- **The bridges**: republican infantry can blow them (the city's only in
+  the evacuation). Men on foot cross the wreckage at the cost of a
+  turn's movement; cars and the gun wait for the pioneers to mend it.
+- **The evacuation** is ordered when Douglas falls, or at dawn on the
+  10th. From then republican infantry can burn Victoria Barracks and
+  Union Quay Barracks and wreck the Cork Examiner's presses, and units
+  on the west edge get away towards Macroom.
+- **Winning**: the National Army scores the places it holds (Patrick
+  Street 8, City Hall 5, the others 2 to 4) and republican steps; the
+  republicans score National Army steps, 2 for each burning, 1 for each
+  step that gets away, 1 for each turn from turn 10 that they're still
+  in the city, and 3 for Dalton. The National Army must finish ahead.
+  Computer against computer it wins 289 games in 600.
+
+In 1922 Rochestown station was taken on the first evening and the
+heights above Douglas on the second, the last republicans left at five
+on the 10th, and the National Army marched in about seven. The fighting
+killed fourteen to seventeen men, depending on who is counting; a step
+here is mostly men scattered, or with no more fight in them. How many
+landed (450 or 800), how many guns and cars they had, and what was at
+Passage to meet them differ from account to account. The companies and
+columns are set for play, as are the strengths, the pioneers and the
+map.
 
 ### Drvar: Bosnia, 25-26 May 1944
 
@@ -1250,19 +1303,19 @@ of the Weser.
 - **The bridges**: at the start of every Soviet turn each bridge over
   the Leine, the Oker or the canal with a Soviet unit within 3 hexes is
   blown two times in three and marked with a red cross; then the river
-  costs what it would anywhere and the canal is closed there. A bridge
+  costs what it would anywhere and the canal is closed there, to supply too. A bridge
   with Soviets on either end is taken whole.
 - **Day and night**: on the first day the Soviets have surprise and
   every Soviet attack gains a column; at night units see only the next
   hex, helicopters don't fly, and Soviet attacks lose a column. On clear
   days after the first the RAF gives NATO's attacks a column.
 - **Winning**: if the Soviets hold Hanover at the end of a turn, or get
-  6 steps off the west edge between the Deister and the canal, they win
+  8 steps off the west edge between the Deister and the canal, they win
   at once. Otherwise each side scores the enemy steps it destroys and
   the towns it holds (Hanover 8, Braunschweig 6, Hildesheim, Salzgitter
   and Hameln 3, Goslar and Helmstedt 1, the rest 2), and the Soviets 3
-  VP a step off the west edge. The Soviets must finish 1 VP ahead.
-  Computer against computer they win 25 games in 60.
+  VP a step off the west edge. The Soviets must finish 8 VP ahead.
+  Computer against computer they win 33 games in 60.
 
 As with the Fulda Gap, it's all a guess. The divisions are those of
 1983, the Soviet regiments are numbered by division, the British
@@ -1807,7 +1860,9 @@ The rules are the classic ones, and each part can be changed by a game:
   enemy zone of control ends a move; moving from one to another isn't
   allowed; friendly units cancel enemy zones where they stand.
   `ENTER_COST(engine, unit, a, b, cost)` can change the cost of any
-  step, or forbid it with None (Trafalgar's wind).
+  step, along a road or not, or forbid it with None (Trafalgar's wind). `ROAD_CUT(engine, a, b)` says when the road
+  between two hexes can't be used (a blown bridge): movement and supply
+  then go as if it weren't there.
 - **Stacking**: `STACK` units a hex (HQs don't count), or the terrain's
   own `stack`. `ROOM(engine, hex, unit)` can forbid a unit a hex
   besides (Mandible's castes, which don't share).
@@ -2049,7 +2104,7 @@ escape brings the relief sooner (`arrive` changed from `ON_TURN`), and
 a gun that shells the walls only once the tank it was hunting is gone
 (`CAN_SUPPORT`); and `northag` for rivers and a canal worked out in
 code from where their banks lie, bridges blown in play (kept in
-`engine.flags`, worked into `ENTER_COST`, drawn by `DRAW_MAP`), a
+`engine.flags`, taken off the roads by `ROAD_CUT`, drawn by `DRAW_MAP`), a
 border drawn as a hexside that costs nothing, and a strip of enemy
 country as a terrain of its own; and `sealion` for reinforcements
 sunk or held back on their way in (`ON_END_TURN`, before they arrive),
@@ -2080,7 +2135,12 @@ put back on it in its own (`ON_TURN`), met by enemies who walk into
 its hex (`ON_MOVE`), things on the map that aren't units (crates and
 victims, kept in `engine.flags` and drawn by `DRAW_MAP` differently
 for each side), changes of shape in the unit's spec, and a computer
-player that tracks where he could be from what the hunters have seen.
+player that tracks where he could be from what the hunters have seen;
+and `cork` for bridges blown and mended with orders (`ACTIONS`;
+the crossing costed by `ENTER_COST`), a way off
+the map that opens in play (`ON_END_TURN` rather than `EXITS`), places
+burnt for VP, and a computer player that falls back from line to line
+and knows when to go (`AI_CLASS`).
 
 - `ID`, `TITLE`, `SUBTITLE`, `INTRO` (pages), `HELP` (pages added to the
   engine's), `ICON` (a function registered with `@grognard.icon`)

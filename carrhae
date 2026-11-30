@@ -358,7 +358,7 @@ def VICTORY(e):
                   % _score(e))
 
 
-THRESHOLD = 10          # the Parthians must finish this far ahead
+THRESHOLD = 8           # the Parthians must finish this far ahead
 
 # ----------------------------------------------------------------- units
 
@@ -526,11 +526,11 @@ HELP = [
     "HORSE ARCHERS shoot from up to 2 hexes away, alone or with the "
     "cataphracts, and can't be hurt doing it; they also shoot into a "
     "Roman attack on anything near them. Each carries 3 volleys. At the "
-    "start of the Parthian turn, one within 2 hexes of the camel train "
+    "start of the Parthian turn, one within 3 hexes of the camel train "
     "fills its quiver again. Take the camels and the arrows stop.",
 
-    "SHIELDS. Arrows alone at a legion lose a column, two if it stood "
-    "still and didn't fight in its last turn (testudo). But cataphracts "
+    "SHIELDS. Arrows alone at a legion that stood still and didn't "
+    "fight in its last turn (testudo) lose two columns. But cataphracts "
     "charging a legion in testudo gain a column, and charging anyone "
     "else in the open gain one too. Roman foot attacking only horse "
     "archers lose a column: they ride away.",
@@ -538,9 +538,8 @@ HELP = [
     "WINNING. The Romans score each step that reaches Carrhae and each "
     "Parthian step destroyed; the Parthians each Roman step, 2 more for "
     "each eagle (a legion destroyed), 3 for Publius and 5 for Crassus. "
-    "The Parthians must finish 10 VP ahead to win (20 for a clear "
-    "victory); the Romans win clearly if the Parthians aren't ahead at "
-    "all. If Publius dies the Romans attack a column worse, and another "
+    "The Parthians must finish 8 VP ahead to win (18 for a clear "
+    "victory); the Romans win clearly if they are 2 VP ahead themselves. If Publius dies the Romans attack a column worse, and another "
     "if Crassus does.",
 ]
 

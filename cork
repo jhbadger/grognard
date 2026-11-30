@@ -1,0 +1,960 @@
+#!/usr/bin/env python3
+"""Cork: the Irish Civil War, 8-10 August 1922.  A sample game for the
+Grognard engine.
+
+Cork is the last city held by the republicans, the part of the IRA that
+would not have the Treaty, and every road to it is watched.  So General
+Emmet Dalton of the National Army comes by sea: at two in the morning
+he lands at Passage West from a cross-channel steamer, seven miles from
+the city, and the republicans send for their best men, who are at
+Kilmallock.  Play either side against the computer, or against a friend
+at the same screen.
+
+Run it with ./cork (Python 3 with Tk, nothing else).  The game is saved
+to ~/.cork.json.  ./cork --selftest checks the map and plays a game
+between two computer players.
+"""
+
+import os
+import sys
+
+# Pydroid starts a script as a Tk app only if the script itself
+# imports tkinter; the engine importing it is not enough.
+try:
+    import tkinter                                     # noqa: F401
+except ImportError:
+    pass
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+import grognard                                        # noqa: E402
+from grognard import hexgrid                           # noqa: E402
+from grognard import ai as _ai                         # noqa: E402
+from grognard.hexgrid import distance, hid, parse      # noqa: E402
+
+ID = 'cork'
+TITLE = 'Cork'
+SUBTITLE = 'The Irish Civil War, 8-10 August 1922'
+
+INTRO = [
+    "August 1922. The Treaty with Britain has split the IRA, and since "
+    "the end of June its two halves have been at war. The National Army "
+    "of the Provisional Government has taken Dublin, Limerick and "
+    "Waterford. The republicans hold Munster behind a line of their best "
+    "men at Kilmallock, and behind that line, Cork, the second city of "
+    "the country.",
+
+    "Nobody has much wish for another frontal attack. Michael Collins's "
+    "young general Emmet Dalton will go round by sea, in two "
+    "cross-channel steamers, the Arvonia and the Lady Wicklow, with "
+    "about 450 soldiers, many of them of the Dublin Guard, an 18-pounder "
+    "gun and some armoured cars. Smaller parties land the same night at Youghal and "
+    "Union Hall.",
+
+    "Dalton meant to steam up to the city quays, but the channel by "
+    "Blackrock Castle is blocked by dredgers. At two in the "
+    "morning of Tuesday 8 August the Arvonia comes alongside at Passage "
+    "West instead. The garrison is a handful of men and a machine gun. "
+    "Between there and Cork are seven miles of hedges, woods and "
+    "bridges, and the trains from Kilmallock are on their way.",
+]
+
+# ------------------------------------------------------------------ sides
+
+SIDES = [
+    dict(id='na', name='National Army', adj='National Army',
+         colour='#8aa674', ink='#0c1408', flag='square', posture='attack',
+         singular=True,
+         about='Get off the quays at Passage West, break the line at '
+               'Rochestown and Douglas, and be in Cork by the evening '
+               'of the 10th, before it can be burnt and before the '
+               'republicans can get away.'),
+    dict(id='ra', name='Republicans', adj='Republican', colour='#c8a474',
+         ink='#180e04', flag='star', posture='defend',
+         about='Hold the road to Cork for as long as it can be held. '
+               'Then burn the barracks, blow the bridges and get your '
+               'men away to the west, to fight another kind of war.'),
+]
+ORDER = ['na', 'ra']
+
+# Four hours a turn by day, and one long turn for each night.
+TIMES = [(8, 2), (8, 6), (8, 10), (8, 14), (8, 18), (8, 22),
+         (9, 6), (9, 10), (9, 14), (9, 18), (9, 22),
+         (10, 6), (10, 10), (10, 14), (10, 18)]
+TURNS = len(TIMES)
+
+
+def TURN_NAME(t):
+    d, h = TIMES[t - 1]
+    part = 'Night' if h == 22 else '%d:00 %s' % (
+        (h - 1) % 12 + 1, 'AM' if h < 12 else 'PM')
+    return ('%d Aug 1922' % d, part)
+
+
+STACK = 3
+FOG = True
+DEFENSIVE_FIRE = 1
+
+WEATHER = {1: 'landing', 2: 'day', 6: 'night', 7: 'day', 11: 'night',
+           12: 'day'}
+WEATHER_TYPES = {
+    'landing': dict(name='Dark', icon='cloud', air=False, spot=1),
+    'day': dict(name='Fine', icon='sun', air=False),
+    'night': dict(name='Night', icon='cloud', air=False, spot=1),
+}
+
+# Nobody in this war was in a hurry to die: a position is given up more
+# often than it is fought to the end.
+CRT = {
+    'columns': ['1:2', '1:1', '1.5:1', '2:1', '3:1', '4:1', '5:1'],
+    'rows': [
+        ['A1', 'A1', 'A1', 'EX', 'EX', 'DR', 'D1R'],
+        ['A1', 'A1', 'EX', '-', 'DR', 'DR', 'D1R'],
+        ['A1', '-', '-', 'DR', 'DR', 'D1R', 'D1R'],
+        ['A1', '-', 'DR', 'DR', 'D1R', 'D1R', 'D2R'],
+        ['-', 'DR', 'DR', 'D1R', 'D1R', 'D2R', 'D2R'],
+        ['-', 'DR', 'D1R', 'D1R', 'D2R', 'D2R', 'DE'],
+    ],
+}
+
+EVAC = 12               # dawn on the 10th, or when Douglas falls
+DELAY = 10              # from this turn every turn in the city counts
+BURN_VP = 2
+EXIT_VP = 1             # a step
+BREAKDOWN = 4           # one turn in this many the River Lee won't go
+
+# --------------------------------------------------------------- the map
+
+LEGEND = {'O': 'friary'}
+
+TERRAIN = {
+    'clear':  dict(name='Pasture', colour='#92bc66', ink='#74a04c',
+                   edge='#5a823a', move={'car': 2}),
+    'fields': dict(name='Small fields and hedges', colour='#a8c070',
+                   ink='#6c8e44', edge='#5a7a38', los=False, open=False,
+                   move={'wheel': 2, 'car': None}),
+    'woods':  dict(name='Woods', move={'car': None}),
+    'hills':  dict(name='Heights', colour='#b4ac70', ink='#84804c',
+                   edge='#646238', move={'car': None}),
+    'town':   dict(name='Village', colour='#bcb4a0', ink='#7a4a3a',
+                   move={'car': 1}),
+    'city':   dict(name='Cork', colour='#aaa294', ink='#6a5248',
+                   shift=-1, stand=False, move={'car': 1}),
+    'friary': dict(name='Capuchin friary and woods', colour='#5c8444',
+                   ink='#3a2a22', pattern='trees', edge='#243e18', z=8,
+                   move={'foot': 2, 'track': 3, 'wheel': 4, 'car': None},
+                   shift=-2, open=False, los=False),
+    'water':  dict(name='Lough Mahon', colour='#44749c', ink='#6e9cc0'),
+}
+ROAD_TYPES = {
+    'road': dict(cost={'foot': 1, 'track': 1, 'wheel': 1, 'car': 0.5}),
+    'trail': dict(name='Boreen', cost={'foot': 1, 'track': 1, 'wheel': 1,
+                                       'car': 1}),
+    'rail': dict(cost={'foot': 1, 'track': 1, 'wheel': 1, 'car': None}),
+    'bridge': dict(name='Bridge', colour='#e8e0c8', edge='#3a2c20',
+                   width=2, cost={'foot': 1, 'track': 1, 'wheel': 1,
+                                  'car': 0.5}),
+}
+
+# The city in the west between the two channels of the Lee; Blackrock
+# and Mahon on their peninsula; Lough Mahon and the Douglas estuary;
+# and the ridge from Douglas by Rochestown to Passage West in the east,
+# with Great Island over the water.
+MAP = [
+    ':hhhCChh:fh:.f:hf~~:.:.~::',
+    ':.htCCtthhhfhhfh.~~.:..~:.',
+    '.:ttCCCC~~~~~~~~~~~~~~~~~:',
+    ':.tCCCCtt:.t.tt~~~~~~~~~~~',
+    '::.ttttt.:.:.:.::~~~~~~~~~',
+    '.:.:tt.t:f.:.:.:~~~~~~~~~~',
+    ':.::.:.:::.~~~~~~~~~~~~~~f',
+    '.:h:.:.:.tt~~~~~~~~~~:t~:f',
+    ':.:h.::h.:.:.:t:.:ff.:t~t:',
+    '::.:..:.:.h:hfOfhf:h.:t~:h',
+    '.:.:.:.:h.hhfhhfh:hh:hf~f:',
+    ':.:::.:.:h:hh:hh.hf:h:t~~:',
+    '.::.:.:.:..:h.:.h:.::.f~~~',
+]
+ROWS, COLS = len(MAP), len(MAP[0])
+
+PASSAGE, ROCHESTOWN, DOUGLAS = '2309', '1509', '1008'
+PATRICK_ST, CITY_HALL = '0604', '0705'
+VICTORIA, UNION_QUAY, STATION = '0601', '0805', '0802'
+CENTRE = parse(PATRICK_ST)
+
+# The bridges, and the two that can't be brought down.
+BRIDGES = {
+    'rochestown': ('Rochestown bridge', '1409', '1509'),
+    'douglas': ('Douglas bridge', '1008', '1007'),
+    'parnell': ('Parnell Bridge', '0705', '0704'),
+    'parliament': ('Parliament Bridge', '0605', '0604'),
+    'brianboru': ('Brian Boru Bridge', '0703', '0702'),
+    'southgate': ('South Gate Bridge', '0405', '0404'),
+    'stpatrick': ("St Patrick's Bridge", '0503', '0502'),
+}
+SAFE = ('southgate', 'stpatrick')
+CITY_BRIDGES = ('parnell', 'parliament', 'brianboru')
+
+
+def edge(a, b):
+    a, b = parse(a), parse(b)
+    return (a, b) if a <= b else (b, a)
+
+
+BRIDGE_AT = {edge(a, b): k for k, (_, a, b) in BRIDGES.items()}
+
+
+def _lee():
+    """Both channels of the Lee: every side between the island (the two
+    rows in the middle of the city) and the land either side."""
+    out = []
+    for c in range(8):
+        for r in (2, 3):
+            for n in hexgrid.neighbours((c, r)):
+                if not (0 <= n[0] < COLS and 0 <= n[1] < ROWS) or \
+                        MAP[n[1]][n[0]] == '~':
+                    continue
+                if not (n[0] < 8 and n[1] in (2, 3)):
+                    out.append((hid((c, r)), hid(n)))
+    return out
+
+
+def _between(column_rows):
+    """Every side between a hex above the line and one on or below it,
+    for a stream that runs along the top of row rows[c]."""
+    out = []
+    for c, r in column_rows.items():
+        for n in hexgrid.neighbours((c - 1, r - 1)):
+            k = column_rows.get(n[0] + 1)
+            if k is not None and n[1] < k - 1 and MAP[n[1]][n[0]] != '~':
+                out.append((hid((c - 1, r - 1)), hid(n)))
+    return out
+
+
+# The Tramore river runs down to the estuary at Douglas.
+TRAMORE = {c: 8 for c in range(3, 12)}
+HEXSIDES = {
+    'lee': dict(name='The Lee', colour='#44749c', width=3, halve=True,
+                cost={'foot': 0, 'track': 0, 'wheel': 0, 'car': 0}),
+    'brook': dict(name='Stream', colour='#5088b4', width=2, halve=True,
+                  cost={'foot': 1, 'track': 2, 'wheel': 2, 'car': None}),
+}
+RIVERS = [
+    ('lee', _lee()),
+    ('brook', _between(TRAMORE)),
+    ('brook', ['14%02d:NE,SE' % r for r in (9, 10, 11)]),
+]
+
+ROADS = [
+    # the river road, from Passage by Rochestown to Douglas and Cork
+    ('road', ['2309', '2209', '2109', '2009', '1909', '1809', '1709',
+              '1609', '1509']),
+    ('road', ['1409', '1309', '1209', '1109', '1008']),
+    ('road', ['1007', '0906', '0806', '0705']),
+    ('road', ['0704', '0703']),
+    ('road', ['0702', '0601']),
+    ('road', ['2309', '2310', '2311', '2312']),         # to Monkstown
+    # the high road over the ridge
+    ('trail', ['2310', '2210', '2111', '1811', '1611', '1311', '1110',
+               '1008']),
+    ('trail', ['1509', '1611']),
+    ('trail', ['1610', '1611', '1613']),                # to Carrigaline
+    ('road', ['1008', '0909', '0813']),                 # to Kinsale
+    # Blackrock
+    ('road', ['0705', '0805', '0904', '1205', '1204', '1504']),
+    ('trail', ['1205', '1106', '1007']),
+    # the South Douglas road, and the west
+    ('trail', ['1007', '0806', '0605', '0505', '0405']),
+    ('road', ['0405', '0305', '0106']),                 # to Bandon
+    ('road', ['0704', '0604', '0504', '0404', '0104']),  # Western Road
+    ('road', ['0503', '0504']),
+    ('road', ['0503', '0604']),
+    ('road', ['0502', '0601']),
+    ('road', ['0502', '0401', '0101']),                 # to Blarney
+    ('road', ['0502', '0602', '0702', '0802']),
+    ('rail', ['0802', '1602']),                         # to Youghal
+    ('rail', ['0805', '0904', '1204', '1305', '1605']),  # to the viaduct
+] + [('bridge', [a, b]) for _, a, b in BRIDGES.values()]
+
+LABELS = {
+    '0604': 'Patrick Street', '0705': 'City Hall',
+    '0601': 'Victoria Barracks', '0802': 'Station', '0805': 'Union Quay',
+    '1008': 'Douglas', '1509': 'Rochestown', '2309': 'Passage West',
+    '1510': 'Friary', '1211': 'Garryduff', '1810': 'Old Court Woods',
+    '2312': 'Monkstown', '2509': 'Carrigaloe', '1204': 'Blackrock',
+    '1504': 'Blackrock Castle', '1505': 'Mahon', '1905': 'Lough Mahon',
+    '0104': 'To Macroom', '0101': 'To Blarney', '0106': 'To Bandon',
+    '0813': 'To Kinsale', '2110': 'Glenbrook', '1402': 'Tivoli',
+}
+
+OBJECTIVES = {
+    PATRICK_ST: dict(name='Patrick Street', vp=8, owner='ra',
+                     **{'for': 'na'}),
+    CITY_HALL: dict(name='City Hall', vp=5, owner='ra', **{'for': 'na'}),
+    VICTORIA: dict(name='Victoria Barracks', vp=4, owner='ra',
+                   **{'for': 'na'}),
+    DOUGLAS: dict(name='Douglas', vp=3, owner='ra', **{'for': 'na'}),
+    ROCHESTOWN: dict(name='Rochestown', vp=2, owner='ra',
+                     **{'for': 'na'}),
+    STATION: dict(name='The station', vp=2, owner='ra', **{'for': 'na'}),
+    UNION_QUAY: dict(name='Union Quay', vp=2, owner='ra',
+                     **{'for': 'na'}),
+    PASSAGE: dict(name='Passage West', vp=4, owner='ra'),
+}
+STEP_VP = 1
+MARGIN = 1              # set from 600 computer games
+
+SUPPLY = {
+    'na': dict(**{'from': [PASSAGE], 'range': 20}),
+    'ra': dict(**{'from': ['W', 'N', 'S'] +
+                  [hid((c, ROWS - 1)) for c in range(16)], 'range': 24}),
+}
+
+WAYOUT = [parse('01%02d' % r) for r in range(1, 9)]     # the west edge
+
+# what the republicans can burn when they go
+SITES = {
+    VICTORIA: 'Victoria Barracks',
+    UNION_QUAY: 'Union Quay Barracks',
+    PATRICK_ST: "the Cork Examiner's presses",
+}
+
+
+# ------------------------------------------------------------- the rules
+
+def night(e):
+    return e.weather()['id'] == 'night'
+
+
+def evacuating(e):
+    return bool(e.flags.get('evac'))
+
+
+def blown(e):
+    return e.flags.setdefault('blown', [])
+
+
+def burnt(e):
+    return e.flags.setdefault('burnt', [])
+
+
+def ENTER_COST(e, unit, a, b, c):
+    """The bridges.  A blown one can be crossed by men on foot over the
+    wreckage, for all of a turn's movement; cars and guns must wait for
+    the pioneers.  The Lee can't be crossed anywhere else."""
+    riv = e.board.river(a, b)
+    key = BRIDGE_AT.get((a, b) if a <= b else (b, a))
+    if key is None:
+        if riv and riv['name'] == 'The Lee':
+            return None
+        return c
+    if key not in blown(e):
+        return c
+    return 4 if unit.move_class == 'foot' else None
+
+
+def ends(e, h):
+    """The bridges with an end at h."""
+    return [k for k, (_, a, b) in BRIDGES.items()
+            if h in (parse(a), parse(b))]
+
+
+def ACTIONS(e, u):
+    """Blow and burn for the republicans, mend for the pioneers."""
+    if e.phase != 'move' or u.supports or u.kind == 'hq':
+        return []
+    out = []
+    why = 'has nothing left to do this turn' if u.attacked else None
+    near = any(distance(u.hex, x.hex) <= 1 for x in e.alive()
+               if x.side != u.side)
+    if u.side == 'ra':
+        for k in ends(e, u.hex):
+            if k in SAFE or k in blown(e):
+                continue
+            w = why
+            if k in CITY_BRIDGES and not evacuating(e):
+                w = 'the order to evacuate has not come'
+            out.append(('Blow %s' % BRIDGES[k][0], 'blow:' + k, w))
+        h = hid(u.hex)
+        if h in SITES and h not in burnt(e):
+            w = why
+            if not evacuating(e):
+                w = 'the order to evacuate has not come'
+            elif near:
+                w = 'the enemy is too close'
+            out.append(('Burn %s' % SITES[h].replace('the ', ''),
+                        'burn', w))
+    elif u.kind == 'engineer':
+        for k in ends(e, u.hex):
+            if k in blown(e):
+                w = why or ('the enemy is too close' if near else
+                            'has already moved' if u.moved else None)
+                out.append(('Mend %s' % BRIDGES[k][0], 'mend:' + k, w))
+    return out
+
+
+def ACT(e, u, key):
+    u.mp = 0
+    u.attacked = True
+    if key.startswith('blow:'):
+        k = key[5:]
+        blown(e).append(k)
+        e.say('%s is blown.' % BRIDGES[k][0])
+        e.events.append(('popup', u.hex, 'Bridge blown', '#ff9040'))
+        e.events.append(('sound', 'boom'))
+    elif key.startswith('mend:'):
+        k = key[5:]
+        blown(e).remove(k)
+        e.say('The pioneers have timbers over the gap at %s.'
+              % BRIDGES[k][0])
+        e.events.append(('popup', u.hex, 'Bridge mended', '#c0f0a0'))
+    elif key == 'burn':
+        h = hid(u.hex)
+        burnt(e).append(h)
+        e.bonus['ra'] += BURN_VP
+        e.say('The republicans burn %s. Smoke rolls over the city.'
+              % SITES[h] if h != PATRICK_ST else
+              "The republicans smash the Cork Examiner's presses with "
+              'sledgehammers.')
+        e.events.append(('popup', u.hex,
+                         'Burnt' if h != PATRICK_ST else 'Smashed',
+                         '#ff9040'))
+        e.events.append(('sound', 'boom'))
+    e.changed()
+
+
+def order_evacuation(e, words):
+    if not evacuating(e):
+        e.flags['evac'] = e.turn
+        e.say(words + ' The order goes out from Union Quay: burn what '
+              "can't be carried, and get the men away to Macroom.")
+        e.events.append(('popup', CENTRE, 'Evacuate!', '#ffd080'))
+        e.changed()
+
+
+def ON_TURN(e, side):
+    if side == 'na':
+        if e.turn == 1:
+            e.say('A sentry fires a shot across the bows of the Arvonia '
+                  'as she comes alongside. There is nobody on deck. Then '
+                  'the gangways go down.')
+        if e.turn == 2:
+            e.say('The gun and the armoured cars are swung ashore, and '
+                  'the Lady Wicklow ties up.')
+        return
+    if e.control.get(parse(DOUGLAS)) == 'na':
+        order_evacuation(e, 'Douglas is lost.')
+    elif e.turn >= EVAC:
+        order_evacuation(e, 'The line can be held no longer.')
+    if e.turn == 2:
+        e.say('In the city there are only a few dozen men. Wires go to '
+              'Kilmallock and Waterford: send the best you have.')
+    car = e.units.get('riverlee')
+    if car is not None and car.alive and not car.disabled and \
+            e.rng.randint(1, BREAKDOWN) == 1:
+        car.disabled = True
+        e.say('The armoured car River Lee has broken down again.')
+
+
+def ON_END_TURN(e):
+    """Republicans at the west edge slip away once the order has come,
+    and every turn they are still in the city costs the Government."""
+    if evacuating(e):
+        for u in e.alive('ra'):
+            if u.hex in WAYOUT:
+                u.status = 'exited'
+                u.hex = None
+                e.exited['ra'] += u.steps
+                if u.attack_full > 0:
+                    e.bonus['ra'] += EXIT_VP * u.steps
+                    e.say('%s: away to the west (%d VP).'
+                          % (u.long, EXIT_VP * u.steps))
+                else:
+                    e.say('%s gets away to the west.' % u.long)
+    e.changed()
+    if e.turn >= DELAY and in_city(e):
+        e.bonus['ra'] += 1
+        e.say('The republicans are still in Cork (1 VP).')
+
+
+def in_city(e):
+    return any(distance(u.hex, CENTRE) <= 2 and u.attack_full > 0
+               and not u.supports for u in e.alive('ra'))
+
+
+def COMBAT_SHIFTS(e, target, attackers, support):
+    out = []
+    if attackers and e.turn == 1 and e.side == 'na':
+        out.append((1, 'surprise'))
+    if night(e):
+        out.append((-1, 'darkness'))
+    if e.side == 'na' and attackers:
+        d = e.units.get('dalton')
+        if d is not None and d.alive and distance(d.hex, target) <= 1:
+            out.append((1, 'Dalton'))
+    if e.side == 'na' and attackers and \
+            any(u.id == 'sandow' for u in e.at(target, 'ra')):
+        out.append((-1, 'Sandow'))
+    return out
+
+
+def ON_ELIMINATE(e, u, where):
+    if u.id == 'dalton':
+        e.bonus['ra'] += 3
+        e.say('General Dalton is hit and carried to the rear.')
+
+
+def _score(e):
+    return 'National Army %d VP, republicans %d.' % (e.vp('na'),
+                                                     e.vp('ra'))
+
+
+def VICTORY(e):
+    """The margin decides (set from games between computer players)."""
+    m = e.vp('na') - e.vp('ra')
+    n = len(burnt(e))
+    smoke = ' %s of the barracks and presses went up in smoke.' % (
+        ['None', 'One', 'Two', 'All'][n]) if n else \
+        ' Nothing was burnt.'
+    if m >= MARGIN + 8:
+        return 'na', ('National Army victory. %s%s Cork is taken almost '
+                      'whole, and the republicans who held it are dead '
+                      'or prisoners.' % (_score(e), smoke))
+    if m >= MARGIN and e.control.get(CENTRE) != 'na':
+        return 'na', ('National Army marginal victory. %s%s Dalton is at '
+                      'the edge of the city, and there is not much left '
+                      'of the columns between him and Patrick Street.'
+                      % (_score(e), smoke))
+    if m >= MARGIN:
+        return 'na', ('National Army marginal victory. %s%s Dalton '
+                      'marches into Cork on the evening of the 10th, and '
+                      'the crowds come out to cheer; the men he was '
+                      'fighting have gone to the hills.'
+                      % (_score(e), smoke))
+    if m > MARGIN - 8:
+        return 'ra', ('Republican marginal victory. %s%s The columns are '
+                      'away, with their rifles, and Cork is a bitter '
+                      'prize.' % (_score(e), smoke))
+    if e.control.get(CENTRE) == 'ra':
+        return 'ra', ('Republican victory. %s%s The landing is penned in, '
+                      'and the Republic still has its city.'
+                      % (_score(e), smoke))
+    return 'ra', ('Republican victory. %s%s Dalton has an empty city, and '
+                  'the columns are in the hills, all but whole.'
+                  % (_score(e), smoke))
+
+
+# ----------------------------------------------------------------- units
+
+UNIT_TYPES = {
+    'company': dict(name='Infantry company', symbol='infantry',
+                    move='foot'),
+    'column': dict(name='IRA column', symbol='infantry', move='foot'),
+    'lewis': dict(name='Lewis gun section', symbol='artillery',
+                  move='foot', zoc=False, support=True, stack=0),
+    'car': dict(name='Armoured car', symbol='recon', move='car',
+                armor=True, spot=2),
+    'gun': dict(name='18-pounder', symbol='artillery', move='wheel',
+                zoc=False, support=True, stack=0),
+    'hq': dict(name='Commander', symbol='hq', move='foot', zoc=False,
+               stack=0, fate='is out of the fight', supply=False),
+}
+
+DG = '#8aa674'          # the Dublin Guard
+DG2 = '#9ab484'
+ARM = '#7c9488'
+CITY = '#c8a474'        # Cork No. 1 Brigade
+KIL = '#b8905c'         # the men from Kilmallock and Waterford
+OUT = '#d4b88c'
+
+
+def u(uid, side, kind, a, d, m, hx, formation, colour, long, **kw):
+    spec = dict(id=uid, name=kw.pop('name', uid.upper()), side=side,
+                type=kind, size=kw.pop('size', 'I'), a=a, d=d, m=m,
+                steps=kw.pop('steps', 2), hex=hx, formation=formation,
+                colour=colour, long=long)
+    spec.update(kw)
+    return spec
+
+
+QUAY = [PASSAGE, '2310', '2209', '2210']
+
+
+def company(n, arrive, colour=DG, ship='Arvonia'):
+    return u('dg%d' % n, 'na', 'company', 4, 3, 3, None, ship, colour,
+             'No. %d Company, off the %s' % (n, ship),
+             name='%d COY' % n, arrive=arrive, at=QUAY)
+
+
+def column(uid, a, d, hx, long, name, colour=CITY, steps=2, **kw):
+    return u(uid, 'ra', 'column', a, d, 4, hx,
+             kw.pop('formation', 'Cork No. 1 Brigade'), colour, long,
+             name=name, size=kw.pop('size', '***'), steps=steps, **kw)
+
+
+def lewis(uid, hx, long, **kw):
+    return u(uid, 'ra', 'lewis', 2, 1, kw.pop('m', 4), hx,
+             'Lewis guns', kw.pop('colour', CITY), long, name='LEWIS',
+             size='', steps=1, range=kw.pop('range', 1), **kw)
+
+
+TRAIN = [STATION, '0702', '0902']
+
+UNITS = [
+    # ---- the first men off the Arvonia, and the rest at daybreak
+    company(1, 1), company(2, 1), company(3, 1), company(4, 1),
+    company(5, 2), company(6, 2),
+    company(7, 2, DG2, 'Lady Wicklow'), company(8, 2, DG2,
+                                                'Lady Wicklow'),
+    u('dalton', 'na', 'hq', 0, 1, 4, None, 'Staff', DG,
+      'Major-General Emmet Dalton', name='DALTON', size='', steps=1,
+      arrive=1, at=QUAY),
+    u('gun18', 'na', 'gun', 5, 1, 3, None, 'Artillery', ARM,
+      'The 18-pounder', name='18-PDR', size='', steps=1, range=3,
+      arrive=2, at=QUAY),
+    u('peer1', 'na', 'car', 2, 3, 4, None, 'Armoured cars', ARM,
+      'A Peerless armoured car', name='PEER', size='', steps=1,
+      arrive=2, at=QUAY),
+    u('peer2', 'na', 'car', 2, 3, 4, None, 'Armoured cars', ARM,
+      'A Peerless armoured car', name='PEER', size='', steps=1,
+      arrive=2, at=QUAY),
+    u('pion', 'na', 'engineer', 1, 2, 3, None, 'Pioneers', DG2,
+      'A pioneer platoon', name='PION', size='***', steps=1, arrive=2,
+      at=QUAY),
+
+    # ---- the republicans on the spot
+    column('passage', 1, 2, '2308', 'The Passage West garrison',
+           'PASSAGE', steps=1),
+    lewis('carrig', '2509', 'The post at Carrigaloe, across the water',
+          m=0, range=2),
+    column('roches', 1, 2, ROCHESTOWN, 'The Rochestown post', 'ROCHES',
+           steps=1),
+    column('city1', 2, 2, '0906', '1st Battalion, Cork city', '1 BN',
+           steps=1),
+    column('city2', 2, 3, '1510', '2nd Battalion, Cork city', '2 BN'),
+    lewis('lew1', ROCHESTOWN, 'A Lewis gun of the 2nd Battalion'),
+    column('barracks', 1, 2, VICTORIA, 'The guard on Victoria Barracks',
+           'GUARD', steps=1),
+    u('sandow', 'ra', 'hq', 0, 1, 4, '1510', 'Cork No. 1 Brigade',
+      CITY, "Dan 'Sandow' O'Donovan", name='SANDOW', size='', steps=1),
+    u('riverlee', 'ra', 'car', 3, 3, 4, None, 'Cork No. 1 Brigade', CITY,
+      'The armoured car River Lee', name='R LEE', size='', steps=1,
+      arrive=2, at=[CITY_HALL, UNION_QUAY]),
+    column('active', 3, 3, None, 'The active service unit', 'ASU',
+           arrive=2, at=[UNION_QUAY, CITY_HALL]),
+    lewis('lew2', None, 'A Lewis gun from Union Quay', arrive=2,
+          at=[UNION_QUAY, CITY_HALL]),
+    # ---- the trains
+    column('kil1', 3, 3, None, 'A column back from Kilmallock', 'KIL 1',
+           KIL, arrive=3, at=TRAIN, formation='Kilmallock front'),
+    lewis('lew3', None, 'A Lewis gun from Kilmallock', arrive=3,
+          at=TRAIN, colour=KIL),
+    column('mur', 3, 3, None, "Mick Murphy's column, by train from "
+           'Waterford', 'MURPHY', KIL, arrive=5, at=TRAIN,
+           formation='Waterford front', steps=3),
+    column('kil2', 3, 3, None, 'A second column from Kilmallock', 'KIL 2',
+           KIL, arrive=5, at=TRAIN, formation='Kilmallock front'),
+    lewis('lew4', None, 'A Lewis gun from Waterford', arrive=5,
+          at=TRAIN, colour=KIL),
+    column('kil3', 3, 3, None, 'The last train from Kilmallock',
+           'KIL 3', KIL, arrive=7, at=TRAIN,
+           formation='Kilmallock front'),
+    column('mid', 2, 3, None, 'A mid-Cork company, by road',
+           'MIDCORK', OUT, arrive=6, at=['0106', '0105', '0107'],
+           formation='Cork No. 1 Brigade'),
+]
+
+PANELS = dict(
+    right=['date', 'weather', 'victory', 'objectives', 'phase', 'minimap',
+           'scroll'],
+    bottom=['unit', 'orders', 'log'],
+)
+CHROME = dict(bg='#141a14', panel='#242c24', light='#68786a',
+              dark='#060a06', accent='#e8c880', button='#3a483a',
+              button_hi='#7c907c', button_lo='#141a14', red='#b03024')
+
+HELP = [
+    "THE LANDING. The National Army moves first. Four companies come "
+    "ashore at Passage West at two in the morning, with surprise (a "
+    "column); the rest, with the 18-pounder, two armoured cars and the "
+    "pioneers, at six. A republican post at Carrigaloe fires across the "
+    "water, where only the gun can get at it. Republicans come back by "
+    "train from Kilmallock and Waterford on turns 3, 5 and 7, and by "
+    "road from the west on turn 6. They come in at the railway station.",
+
+    "THE COUNTRY. In the small fields and hedges, the woods and the "
+    "streets a unit is seen only from the next hex. The friary woods "
+    "above Rochestown give a defender two columns; heights, woods and "
+    "houses give one. Armoured cars keep to the roads and open pasture. "
+    "At night every attack loses a column. General Dalton gives a "
+    "National Army attack a column against the hexes next to him; "
+    "Sandow O'Donovan takes one off an attack on the hex he is in. "
+    "The republicans' own armoured car, the River Lee, won't start one "
+    "turn in %d." % BREAKDOWN,
+
+    "THE BRIDGES. The Lee is crossed only by its bridges, and the "
+    "streams are slow off theirs and halve an attack. A republican "
+    "infantry unit at either end of a bridge can blow it (an order in "
+    "its movement, and its whole turn): Rochestown and Douglas any time, "
+    "Parnell, Parliament and Brian Boru bridges only once the evacuation "
+    "is ordered. Men on foot cross a blown bridge by giving up a "
+    "turn's movement; cars and the gun can't, until the pioneers mend "
+    "it, by starting their turn at either end with no enemy next to "
+    "them.",
+
+    "THE EVACUATION is ordered when the National Army has Douglas at the "
+    "start of a republican turn, or at 6:00 AM on the 10th (turn %d). "
+    "From then on republican infantry can burn Victoria Barracks and "
+    "Union Quay Barracks and wreck the Cork Examiner's presses in "
+    "Patrick Street, for %d VP each, if no enemy is next to them. Any "
+    "republican on the west edge at the end of the turn, from the "
+    "Blarney road down to the Bandon road, gets away, for %d VP a step."
+    % (EVAC, BURN_VP, EXIT_VP),
+
+    "WINNING. The National Army scores the places it holds at the end "
+    "(Patrick Street 8, City Hall 5, Victoria Barracks and Passage 4, "
+    "Douglas 3, the rest 2) and each republican step destroyed. The "
+    "republicans score each National Army step destroyed, the burnings, "
+    "the steps that get away, 1 VP for every turn from turn %d that they "
+    "still have infantry within two hexes of Patrick Street, 3 for "
+    "Dalton, and Passage West if they can take it back. The National "
+    "Army must finish ahead to win." % DELAY,
+]
+
+ICON = 'cork'
+
+
+# ------------------------------------------------------ the computer
+
+# where the computer's republicans make their stands, the key posts of
+# each first
+LINES = [
+    [ROCHESTOWN, '1510', '1511', '1512'],
+    ['1410', '1310', '1409', '1411'],
+    ['1309', '1211', '1209', '1312'],
+    ['1110', '1109', '1011', DOUGLAS],
+]
+PUSH = 2.0
+STAY = ('passage', 'barracks')
+
+
+class Commander(_ai.AI):
+    """The stock player, taught to blow and mend bridges, to burn the
+    barracks, and when to take the road to Macroom."""
+
+    def begin(self):
+        super().begin()
+        e = self.e
+        self.leaving = False
+        self.burners = {}
+        if self.side != 'ra' or e.phase != 'move' or not evacuating(e):
+            return
+        mine = sum(u.attack for u in e.alive('ra'))
+        theirs = sum(u.attack for u in e.alive('na'))
+        self.leaving = e.turn >= TURNS - 2 or mine < 0.4 * theirs
+        # someone to burn each place, the nearest who can get there
+        free = [u for u in e.alive('ra')
+                if u.attack_full > 0 and not u.supports and u.max_mp > 0]
+        for site in SITES:
+            h = parse(site)
+            if site in burnt(e) or e.control.get(h) == 'na':
+                continue
+            best = None
+            for x in free:
+                d = self.field([h], x.move_class).get(x.hex)
+                if d is not None and x.kind != 'car' and \
+                        (best is None or (d, x.id) < best[0]):
+                    best = ((d, x.id), x)
+            if best and best[0][0] <= 8:
+                free.remove(best[1])
+                self.burners[best[1].id] = h
+                self.assign.pop(best[1].id, None)
+        if self.leaving:
+            for uid in list(self.assign):
+                del self.assign[uid]
+        self.reserved = {h for uid, h in self.assign.items()
+                         if e.units[uid].hex != h}
+
+    def line(self):
+        """The posts to hold before the evacuation, the key ones first:
+        Rochestown and the friary, then the heights, then Douglas."""
+        c = self.e.control
+        seen = [h for _, h in self.enemies()]
+        for posts in LINES:
+            ps = [parse(x) for x in posts]
+            if any(c.get(h) == 'na' or h in self.enemy_at for h in ps[:2]):
+                continue
+            if sum(1 for h in seen if h[0] < ps[0][0] - 1 and
+                   h[1] >= 7) > 1:
+                continue            # they are round behind it
+            return ps
+        return [parse(DOUGLAS), parse('1007'), parse('0907')]
+
+    def garrisons(self):
+        if self.side != 'ra' or evacuating(self.e):
+            return super().garrisons()
+        e = self.e
+        free = [u for u in e.alive('ra') if u.kind == 'column' and
+                u.id not in STAY]
+        posts = self.line()
+        while free and posts:
+            for h in posts:
+                if not free:
+                    break
+                best = min(free, key=lambda u: (
+                    self.field([h], u.move_class).get(u.hex, 99),
+                    -u.defense, u.id))
+                free.remove(best)
+                self.assign[best.id] = h
+
+    def next_action(self):
+        e = self.e
+        if not e.over and e.side == self.side and e.phase == 'move':
+            key = (e.turn, e.side, e.phase)
+            if key != self.key:
+                self.key = key
+                self.begin()
+            for x in e.alive(self.side):
+                for _, act, why in e.actions(x):
+                    if why is None and self.wants(x, act):
+                        return ('act', x.id, act)
+        return super().next_action()
+
+    def wants(self, x, act):
+        e = self.e
+        if act == 'burn':
+            return True
+        kind, k = act.split(':')
+        if kind == 'mend':
+            return True
+        # blow a bridge the enemy is coming to, with no car of ours left
+        # beyond it (and in the city, from our own end)
+        _, a, b = BRIDGES[k]
+        a, b = parse(a), parse(b)
+        near = min([min(distance(h, a), distance(h, b))
+                    for _, h in self.enemies()] or [99])
+        if near > 3:
+            return False
+        if k in CITY_BRIDGES:
+            return x.hex != (a if k != 'brianboru' else b) and \
+                not any(y.hex[1] >= 4 and y.hex[0] >= 6 and not y.supports
+                        for y in e.alive('ra') if y is not x)
+        home = a if k == 'rochestown' else b
+        return not any(y.kind == 'car' and y.hex[1] >= 7 and
+                       y.hex[0] > home[0] for y in e.alive('ra')) and \
+            (near <= 2 or x.hex == home)
+
+    def score(self, u, h):
+        s = super().score(u, h)
+        e = self.e
+        if self.side == 'na':
+            if u.attack > 0 and not u.supports and u.id not in self.assign:
+                # up the road: the next place not yet taken
+                for x in (ROCHESTOWN, DOUGLAS, CITY_HALL, PATRICK_ST):
+                    if e.control.get(parse(x)) != 'na':
+                        s -= PUSH * self.field(
+                            [parse(x)], u.move_class).get(h, 30)
+                        break
+            if u.id == 'dalton':
+                near = min([distance(h, x.hex) for x in e.alive('na')
+                            if x.kind == 'company'] or [9])
+                s -= 4 * near
+                if near:
+                    s -= 8
+            elif u.kind == 'engineer':
+                for k in blown(e):
+                    d = min(self.field([parse(x)], 'foot').get(h, 30)
+                            for x in BRIDGES[k][1:])
+                    s += 14.0 / (1 + d)
+            return s
+        if u.max_mp == 0:
+            return s
+        if u.id == 'sandow':
+            friends = sum(x.defense for x in e.at(h, 'ra') if x is not u)
+            s += min(6, friends) * 2 - (0 if friends else 20)
+        if u.id in self.assign and not evacuating(e):
+            d = self.field([self.assign[u.id]], u.move_class).get(h, 30)
+            return s - 5 * d
+        if u.supports and not evacuating(e):
+            d = min([distance(h, x) for x in self.assign.values()] or [0])
+            s -= 4 * d
+            if not any(x.kind == 'column' for x in e.at(h, 'ra')):
+                s -= 6
+        if self.leaving and u.id not in self.burners:
+            d = self.field(WAYOUT, u.move_class).get(h, 30)
+            return s * 0.3 - 4 * d
+        if u.id in self.burners:
+            d = self.field([self.burners[u.id]], u.move_class).get(h, 30)
+            return s * 0.2 - 6 * d
+        return s
+
+
+AI_CLASS = Commander
+
+
+# ------------------------------------------------------- on the map
+
+def DRAW_MAP(g, s):
+    """The Arvonia at the quay, a cross on each blown bridge, and flames
+    where something is burning."""
+    e, v = g.e, g.view
+    x0c, y0c, x1c, y1c = v.clip()
+    s.set_clip(x0c, y0c, x1c - x0c, y1c - y0c)
+    k = max(2, v.geo.dx // 6)
+    x, y = v.to_screen(parse('2409'))
+    s.rect(x - k, y - 2 * k, 2 * k, 4 * k, '#20242a')
+    s.rect(x - k + 1, y - k, 2 * k - 2, 2 * k, '#d8d0bc')
+    for dy in (-k // 2, k // 2):
+        s.rect(x - 1, y + dy - 1, max(2, k // 2), max(2, k // 2),
+               '#b03024')
+    for b in blown(e):
+        _, p, q = BRIDGES[b]
+        (ax, ay), (bx, by) = v.to_screen(parse(p)), v.to_screen(parse(q))
+        mx, my = (ax + bx) // 2, (ay + by) // 2
+        for d in (0, 1):
+            s.line(mx - k + d, my - k, mx + k + d, my + k, '#e02010')
+            s.line(mx - k + d, my + k, mx + k + d, my - k, '#e02010')
+    for h in burnt(e):
+        x, y = v.to_screen(parse(h))
+        y += 2 * k
+        for i, c in enumerate(('#e04010', '#f08020', '#ffd040')):
+            w = max(1, k - i * k // 3)
+            s.rect(x - w, y - (3 - i) * k // 2, 2 * w,
+                   max(1, (3 - i) * k // 2), c)
+    s.set_clip()
+
+
+@grognard.icon('cork')
+def draw_icon(p, n):
+    """A two-funnelled steamer alongside, and smoke over the spires."""
+    p.fill('#c4ccc8')
+    for x, y, r in ((0.2, 0.2, 0.14), (0.34, 0.13, 0.16),
+                    (0.54, 0.1, 0.12)):
+        p.disc(n * x, n * y, n * r, '#8c8c8c')
+    # the city on its hill
+    p.disc(n * 0.2, n * 0.72, n * 0.34, '#6c8c54')
+    for k, x in enumerate((0.06, 0.16, 0.28, 0.38)):
+        h = 0.16 + (k % 2) * 0.06
+        p.rect(n * x, n * (0.56 - h), n * 0.09, n * h, '#8a7464')
+    p.line(n * 0.2, n * 0.18, n * 0.2, n * 0.36, '#5a463a',
+           max(1, n // 24))
+    # the water
+    p.rect(0, n * 0.6, n, n * 0.4, '#3c6890')
+    for k in range(5):
+        p.rect(n * (0.04 + k * 0.2), n * (0.84 + (k % 2) * 0.07),
+               n * 0.1, max(1, n // 40), '#6c98bc')
+    # the Arvonia
+    for i in range(int(n * 0.16)):
+        f = i / (n * 0.16)
+        p.rect(n * (0.26 + 0.06 * f), n * 0.62 + i,
+               n * (0.7 - 0.12 * f), 1, '#1c2026')
+    p.rect(n * 0.38, n * 0.53, n * 0.44, n * 0.09, '#e8e2d2')
+    for x in (0.48, 0.64):
+        p.rect(n * x, n * 0.36, n * 0.08, n * 0.17, '#b03024')
+        p.rect(n * x, n * 0.36, n * 0.08, n * 0.04, '#1c2026')
+    p.line(n * 0.34, n * 0.3, n * 0.34, n * 0.62, '#3a2c20',
+           max(1, n // 48))
+
+
+if __name__ == '__main__':
+    grognard.run(sys.modules[__name__])

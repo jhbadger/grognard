@@ -101,8 +101,10 @@ KNOLL = hexgrid.parse('0606')
 
 
 def ENTER_COST(e, unit, a, b, cost):
-    """Nobody crosses until the rafts are built."""
-    if b in CROSSING and e.turn < RAFTS:
+    """Nobody crosses until the rafts are built.  (The computer's map of
+    distances, which isn't for any one side, looks past that.)"""
+    if b in CROSSING and e.turn < RAFTS and \
+            getattr(unit, 'side', None) is not None:
         return None
     return cost
 
