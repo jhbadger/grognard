@@ -1240,10 +1240,20 @@ class Game:
                                          for m in mine):
                     del mem[u.id]
 
-    def end_phase_request(self):
+    def end_phase_request(self, warned=False):
         if not self.play.human():
             return
         e = self.e
+        # a game's own last word before a phase ends: END_WARNING(engine)
+        # gives a reason to think again (the Count away from his earth by
+        # day), or None
+        warn = getattr(self.d, 'END_WARNING', None)
+        text = None if warned or not warn else warn(e)
+        if text:
+            self.tell('Are you sure?', text, then=lambda v: (
+                v == 'end' and self.end_phase_request(True)),
+                buttons=[('End anyway', 'end'), ('Go back', 'back')])
+            return
         if self.play.pending:
             self.play.pending = None
         self.play.clear()

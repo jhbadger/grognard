@@ -92,16 +92,16 @@ NIGHT = dict(a=6, d=5, m=6)
 WOLF = dict(a=9, d=5, m=6)
 BAT = dict(a=0, d=5, m=9)
 MIST = dict(a=0, d=5, m=4)
-DAY = dict(a=2, d=4, m=3)
+DAY = dict(a=2, d=5, m=3)
 FORMS = dict(man=NIGHT, wolf=WOLF, bat=BAT, mist=MIST)
 COUNT_STEPS = 3
 BRIDE_NIGHT = dict(a=3, d=3, m=5)
 BRIDE_DAY = dict(a=0, d=1, m=0)
 
 ASLEEP = 1              # columns against the Count asleep on his earth
-BOXES = 12              # boxes of earth at the start
+BOXES = 14              # boxes of earth at the start
 REAL_SITES = 4          # the houses they are in
-DUMMIES = 5             # crates the carters left that hold nothing
+DUMMIES = 7             # crates the carters left that hold nothing
 DIES = 3                # bites (and nights of sickness) until a victim dies
 DECLINE = 0.6           # the chance an unwatched victim sickens at dawn
 REPORTED = 0.5          # the chance a victim in the slums is noticed
@@ -1047,8 +1047,12 @@ def band_turn(e):
                 f['asleep'] = False
                 f['slept'] = False
                 show = True
-                e.say('A tall thin man in a straw hat is seen in the street '
-                      'at %s, by daylight.' % where(e, u.hex))
+                e.say('A tall thin man in a straw hat is seen by daylight, '
+                      'at %s.' % where(e, u.hex))
+                if u.steps > 1:
+                    u.steps -= 1
+                    e.say('Away from his earth, the day saps the Count\'s '
+                          'strength.', 'count')
         if show:
             f['shown'] = True
             e.say('The Count is at %s!' % where(e, u.hex))
@@ -1076,6 +1080,17 @@ def band_turn(e):
         f['heard'] = heard
     update_belief(e)
     f['heard'] = []
+
+
+def END_WARNING(e):
+    """Before the Count's day move ends away from his earth."""
+    u = count(e)
+    if e.side != 'count' or not e.moving or night(e) or not u.alive or \
+            boxes(e).get(hid(u.hex)):
+        return None
+    return ('The Count is not on a box of his earth. If the day ends with '
+            'him here he will be seen by the hunters, lose a step and not '
+            'heal tonight.')
 
 
 def ON_MOVE(e, u, path):
@@ -1699,7 +1714,8 @@ HELP = [
     "wolf (who fights hard), a bat (who flies 9) or a mist (who can't be "
     "fought); choose before he moves. By day he walks 3, weak, and must "
     "end the day on a box of his earth, where he sleeps and heals; caught "
-    "elsewhere he is seen. Unfed for two nights, he weakens.",
+    "elsewhere he is seen, and loses a step. Unfed for two nights, he "
+    "weakens.",
 
     "FEEDING. A bite in houses, mansions or slums makes a victim (red, "
     "with her bites). She sickens at dawn unless a hunter is with her, "

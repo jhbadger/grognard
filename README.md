@@ -1627,8 +1627,9 @@ turns.
 - **The Count**: by night he moves 6 as a man, who may feed, as a wolf,
   who fights hard, as a bat, who flies 9, or as a mist, who can't be
   fought. By day he walks 3 as a man, and must end the day on a box of
-  his earth, where he sleeps and heals. Unfed for two nights, he
-  weakens. Once a day, from a box, he can send a box or an empty crate
+  his earth, where he sleeps and heals; if he doesn't, he is seen, and
+  loses a step (the game warns you before you end the move). Unfed for
+  two nights, he weakens. Once a day, from a box, he can send a box or an empty crate
   to another house; the hunters only hear that the carters delivered
   something.
 - **Victims**: a bite in houses, mansions or slums makes a victim, who
@@ -1652,8 +1653,8 @@ turns.
   every box so that he must flee. The Count wins with three brides
   walking at once, or if Mina is his (three visits), or if he is still
   in London after the seventh day. Computer against computer the
-  hunters win a little more often than not (164 games in 300), nearly
-  always by finding him; the Count wins mostly by lasting the week.
+  hunters win about half the games (289 in 600), nearly always by
+  finding him; the Count wins mostly by lasting the week.
 - **Music**: a waltz by night and a march by day, and stings when a
   bride rises or the undead are staked.
 
@@ -1908,6 +1909,9 @@ The rules are the classic ones, and each part can be changed by a game:
   no turns and no player (Far Suns' natives); its units are everyone's
   enemy. `BRIEFING = False` keeps each side from knowing where the
   other starts.
+- **A last word**: `END_WARNING(engine)` gives a reason for a human
+  player to think again before ending a phase (the Count away from his
+  earth by day), or None; they can end it anyway or go back.
 - **Hooks**: `ON_MOVE(engine, unit, path)` after every move (exploring),
   `ON_ELIMINATE(engine, unit, hex)` when a unit is destroyed (a
   homeworld falling ends the game), and `engine.say(text, side)` for a
