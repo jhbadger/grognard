@@ -234,8 +234,7 @@ class KivyShell:
 
     def close(self):
         g = self.g
-        if not g.quit and not g.e.over:
-            g.save()
+        g.save_on_leaving()
         g.sound.stop()
         if self.app:
             self.app.stop()
@@ -261,8 +260,7 @@ class KivyShell:
             def on_pause(app):
                 """Switched away from: Android may close the app without
                 another word, so the game is saved now."""
-                if not g.e.over:
-                    g.save()
+                g.save_on_leaving()
                 g.sound.stop()
                 return True
 

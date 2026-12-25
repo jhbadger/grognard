@@ -232,8 +232,7 @@ class TkShell:
 
     def on_close(self):
         try:
-            if not self.g.quit and not self.g.e.over:
-                self.g.save()
+            self.g.save_on_leaving()
         finally:
             self.g.sound.stop()
             self.root.destroy()

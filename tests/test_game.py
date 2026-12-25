@@ -10,8 +10,9 @@ import unittest
 
 import util
 from grognard import play_out
-from grognard.game import Dialog, TitleMode, Charts, DropMenu
+from grognard.game import Game, Dialog, TitleMode, Charts, DropMenu
 from grognard.hexgrid import hid
+from grognard.sound import Silent
 
 NAME = os.environ.get('GROGNARD_GAME') or util.games()[0]
 GD = util.load(NAME)
@@ -84,6 +85,28 @@ class Screens(unittest.TestCase):
             self.assertIs(g.mode, g.play, show.__name__)
         g.show_charts()
         self.assertIsInstance(g.mode, Charts)
+
+    def test_leaving_at_the_title_keeps_the_saved_game(self):
+        g = util.new_game(GD, side=GD.SIDES[0]['id'])
+        g.save_on_leaving()
+        with open(g.save_path) as fh:
+            saved = fh.read()
+        g2 = Game(GD, Silent(), save_path=g.save_path, seed=2)
+        g2.save_on_leaving()                # looked at, and closed again
+        g2.show_help()
+        g2.save_on_leaving()
+        with open(g.save_path) as fh:
+            self.assertEqual(fh.read(), saved)
+
+    def test_a_unit_lost_as_the_computer_moves_it(self):
+        g = util.new_game(GD)
+        u = [u for u in g.e.alive(g.e.side) if u.hex][0]
+
+        def move(unit, h):
+            unit.hex, unit.status = None, 'dead'
+        g.e.move = move
+        self.assertTrue(g.play.perform(None, ('move', u.id, u.hex)))
+        g.frame()
 
     def test_sides_dialog_done_closes_it(self):
         g = util.new_game(GD, side=GD.SIDES[0]['id'])

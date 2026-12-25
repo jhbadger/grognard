@@ -866,7 +866,7 @@ class PlayMode(Mode):
                 u.id in e.visible(viewer)
             e.move(u, act[2])
             seen = seen or u.id in e.visible(viewer)
-            if seen:
+            if seen and u.alive:        # (it may be shot down on the way)
                 self.sel = [u.id]
                 self.reach = None
                 g.view.show(u.hex)
@@ -1740,6 +1740,14 @@ class Game:
 
     def has_save(self):
         return os.path.exists(self.save_path)
+
+    def save_on_leaving(self):
+        """The window is closing: keep the game being played.  At the title
+        there is only the scenario as it starts (or a game already saved),
+        which mustn't replace a saved game."""
+        if not self.quit and not self.e.over and \
+                not any(isinstance(m, TitleMode) for m in self.modes):
+            self.save()
 
     def save(self, path=None):
         d = dict(version=1, engine=self.e.to_json(),
